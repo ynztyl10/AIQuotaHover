@@ -9,6 +9,9 @@ let package = Package(
     products: [
         .executable(name: "AIQuotaHover", targets: ["AIQuotaHover"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/nalexn/ViewInspector.git", exact: "0.10.5")
+    ],
     targets: [
         .target(
             name: "QuotaAdapters",
@@ -18,6 +21,7 @@ let package = Package(
             name: "AIQuotaHover",
             dependencies: ["QuotaAdapters"],
             path: "Sources/AIQuotaHover"
-        )
+        ),
+        .testTarget(name: "AIQuotaHoverTests", dependencies: ["AIQuotaHover", "QuotaAdapters", .product(name: "ViewInspector", package: "ViewInspector")])
     ]
 )

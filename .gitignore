@@ -1,5 +1,6 @@
 .DS_Store
 /.build
+/.build-review
 /Packages
 /dist
 *.xcodeproj
@@ -7,3 +8,7 @@ xcuserdata/
 DerivedData/
 .swiftpm/
 *.zip
+/release-reports/
+/coverage-report/
+__pycache__/
+/devflow/.artifacts/

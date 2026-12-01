@@ -1,0 +1,9 @@
+Read-only final review of this isolated Swift macOS candidate; do not edit or run tests. Compare current Sources to baseline/Sources. Focus on Models.swift, SettingsView.swift, QuotaPanelView.swift, DesktopConnectionController.swift, and tests RestoredConnectionTests/SimplifiedSettingsTests/InteractionTests/AddedServicesTests. Avoid unrelated files and limit to targeted reads. Report concrete new blockers with file/line, or no blocking findings.
+
+Original bug: re-adding ChatGPT falsely prompted login before checking valid saved Codex auth. All automatic cards now share a check_quota placeholder with loading; no actual login before missing/expired result. Existing Gemini/Claude/Antigravity flows retained.
+
+User additionally explicitly approved deleting the ENTIRE added/enabled management page, retaining a separate global settings entry. Candidate removes tabs/list/row-drag from settings; dashboard still reorders/removes. Both quota/balance cards have context-menu account/config entry, opening one provider only. Web/internal tokens must not become editable. API/Token editors retained.
+
+Prior review findings and fixes: initial card outcomes now publish as each task completes (respecting membership/revision guards) via shared item projection; local test gate latches early release; drag preview passes connection state; network errors now offer retry in catalog/account pages.
+
+Evidence: full 122 Swift tests and 8 Python tests passed; all-source Swift line coverage 95.7214%, changed executable coverage 110/111=99.10%. Ten native screenshots checked; real installed-app clicking pending. Release build running externally. Please inspect correctness of newly changed navigation and streaming outcomes, whether auth/config entry points remain reachable and stable, plus the three prior fixes. Do not repeat fixed findings or treat intentional deletion of management-list tests as a regression; dashboard drag tests remain. Keep final review concise.

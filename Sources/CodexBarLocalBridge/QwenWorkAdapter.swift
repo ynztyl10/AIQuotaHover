@@ -2,11 +2,12 @@ import Foundation
 
 public enum QwenWorkAdapter {
     public static let bundleIdentifiers = [
+        "cn.qwenwork.desktop.mac",
         "com.qwenwork.cn"
     ]
 
     static var authCandidateFiles: [URL] {
-        let appSupport = FileManager.default.homeDirectoryForCurrentUser
+        let appSupport = QuotaEnvironment.home
             .appendingPathComponent("Library/Application Support")
         return [
             appSupport.appendingPathComponent("QwenWorkCN/auth-v2.dat"),
@@ -49,7 +50,7 @@ public enum QwenWorkAdapter {
             interactive: false
         )
         switch res.state {
-        case "needs_authorization":
+        case "needs_authorization", "cancelled":
             throw BridgeError.needsAuthorization("本机已就绪 · 授权一次即可")
         case "missing":
             throw BridgeError.notConfigured("未检测到千问Work登录态")
@@ -164,11 +165,16 @@ public enum QwenWorkAdapter {
             else { return nil }
             let usedOpt = JSONUtil.double(d["used"] ?? d["consumed"])
             let remOpt = JSONUtil.double(d["remaining"] ?? d["balance"] ?? d["available"] ?? d["total_balance"] ?? d["totalBalance"])
-            let used = usedOpt ?? Swift.max(0, total - (remOpt ?? 0))
+            let reportedPercent = JSONUtil.double(d["percentage"]).map {
+                ($0 >= 0 && $0 <= 1 && total > 1) ? $0 * 100 : $0
+            }
+            guard usedOpt != nil || remOpt != nil || reportedPercent != nil else { return nil }
+            let used = usedOpt ?? remOpt.map { Swift.max(0, total - $0) }
+                ?? total * JSONUtil.clamp(reportedPercent ?? 0, min: 0, max: 100) / 100
             let rem = remOpt ?? Swift.max(0, total - used)
             let usedPct: Double
-            if let rp = JSONUtil.double(d["percentage"]) {
-                usedPct = (rp >= 0 && rp <= 1.0 && total > 1) ? rp * 100.0 : rp
+            if let reportedPercent {
+                usedPct = reportedPercent
             } else {
                 usedPct = (used / total) * 100.0
             }

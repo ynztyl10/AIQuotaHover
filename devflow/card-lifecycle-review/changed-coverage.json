@@ -1,0 +1,150 @@
+{
+  "files": [
+    {
+      "path": "Sources/AIQuotaHover/AntigravityQuota.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/ClaudeCLI.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/DesktopConnectionController.swift",
+      "changed": 13,
+      "executable": 9,
+      "covered": 9,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/GeminiDesktopQuota.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/GeminiSyncController.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/HoverApp.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/Models.swift",
+      "changed": 174,
+      "executable": 166,
+      "covered": 164,
+      "missed": [
+        721,
+        836
+      ]
+    },
+    {
+      "path": "Sources/AIQuotaHover/ProviderCatalog.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/PublicBalanceProviders.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/QuotaPanelView.swift",
+      "changed": 9,
+      "executable": 9,
+      "covered": 9,
+      "missed": []
+    },
+    {
+      "path": "Sources/AIQuotaHover/SettingsView.swift",
+      "changed": 49,
+      "executable": 46,
+      "covered": 42,
+      "missed": [
+        514,
+        515,
+        590,
+        591
+      ]
+    },
+    {
+      "path": "Sources/AIQuotaHover/WebLoginController.swift",
+      "changed": 96,
+      "executable": 89,
+      "covered": 81,
+      "missed": [
+        276,
+        277,
+        278,
+        279,
+        280,
+        286,
+        287,
+        288
+      ]
+    },
+    {
+      "path": "Sources/CodexBarLocalBridge/DSHAdapter.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/CodexBarLocalBridge/HTTPHelpers.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/CodexBarLocalBridge/QoderAdapter.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/CodexBarLocalBridge/QuotaEnvironment.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/CodexBarLocalBridge/QwenWorkAdapter.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    },
+    {
+      "path": "Sources/CodexBarLocalBridge/SafeStorage.swift",
+      "changed": 0,
+      "executable": 0,
+      "covered": 0,
+      "missed": []
+    }
+  ],
+  "executable": 319,
+  "covered": 305,
+  "percent": 95.61128526645768
+}

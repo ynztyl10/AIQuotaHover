@@ -1,24 +1,34 @@
 import AppKit
 import SwiftUI
 
-private struct SettingsRowFrameKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
 /// Inline Control-Center style configuration & 1-click Agent Gallery embedded inside the `336pt` Hover Panel.
 /// Driven 100% by `ProviderCatalog` with zero per-provider switch duplication.
+final class SettingsInteraction: ObservableObject {
+    @Published var expandedKeyID: String?
+}
+
 struct InlineSettingsView: View {
     @ObservedObject var viewModel: QuotaViewModel
-    @ObservedObject private var prefs = AppPreferences.shared
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var scan = LocalAppScanResult.scan()
+    @ObservedObject private var prefs: AppPreferences
 
-    @State private var expandedKeyID: String? = nil
-    @State private var draggingRowID: String? = nil
-    @State private var rowFrames: [String: CGRect] = [:]
+    private let scanProvider: () -> LocalAppScanResult
+    private let clipboard: () -> String?
+    @StateObject private var interaction: SettingsInteraction
+    init(viewModel: QuotaViewModel, scanProvider: @escaping () -> LocalAppScanResult = LocalAppScanResult.scan,
+         interaction: SettingsInteraction? = nil,
+         clipboard: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) }) {
+        let state = interaction ?? SettingsInteraction()
+        if let focus = viewModel.focusedProviderID { state.expandedKeyID = ProviderCatalog.byID[focus]?.keyPlaceholder != nil ? focus : nil }
+        self._interaction = StateObject(wrappedValue: state)
+        self.clipboard = clipboard
+        self.viewModel = viewModel
+        self.prefs = viewModel.prefs
+        self.scanProvider = scanProvider
+        self._scan = State(initialValue: scanProvider())
+    }
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var scan: LocalAppScanResult
+
 
     private var cardBg: Color {
         colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.038)
@@ -31,22 +41,27 @@ struct InlineSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             headerBar
-            modeSegmentedTabs
 
             if viewModel.settingsPage == "add" {
                 addCatalogBody
+            } else if let id = viewModel.focusedProviderID, let desc = ProviderCatalog.byID[id], prefs.isProviderEnabled(id) {
+                providerSettingsBody(for: desc)
             } else {
-                manageEnabledBody
+                settingsBody
             }
         }
         .onAppear {
-            scan = LocalAppScanResult.scan()
+            scan = scanProvider()
             if let focus = viewModel.focusedProviderID {
-                expandedKeyID = focus
+                interaction.expandedKeyID = ProviderCatalog.byID[focus]?.keyPlaceholder != nil ? focus : nil
             }
         }
+        .onChange(of: viewModel.focusedProviderID) { _, focus in
+            interaction.expandedKeyID = focus.flatMap { ProviderCatalog.byID[$0]?.keyPlaceholder != nil ? $0 : nil }
+            viewModel.onReleaseKeyFocus?()
+            viewModel.onLayoutChange?()
+        }
         .onDisappear {
-            draggingRowID = nil
             viewModel.onReleaseKeyFocus?()
         }
     }
@@ -70,6 +85,9 @@ struct InlineSettingsView: View {
             .buttonStyle(.plain)
 
             Spacer()
+            Text(viewModel.settingsPage == "add" ? "添加应用" : (viewModel.focusedProviderID == nil ? "设置" : "账号与配置"))
+                .font(.system(size: 11.5, weight: .semibold))
+            Spacer()
 
             Button("完成") {
                 viewModel.closeInlineSettings()
@@ -80,44 +98,7 @@ struct InlineSettingsView: View {
         .padding(.horizontal, 2)
     }
 
-    private var modeSegmentedTabs: some View {
-        HStack(spacing: 4) {
-            tabPill(title: "✦ 一键添加", tag: "add")
-            tabPill(title: "已启用 (\(enabledOrderedDescriptors.count))", tag: "manage")
-        }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
-        )
-    }
-
-    private func tabPill(title: String, tag: String) -> some View {
-        let selected = (viewModel.settingsPage == tag)
-        return Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                viewModel.settingsPage = tag
-                expandedKeyID = nil
-                viewModel.onReleaseKeyFocus?()
-            }
-            viewModel.onLayoutChange?()
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .fill(selected ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.white) : Color.clear)
-                        .shadow(color: selected ? .black.opacity(0.08) : .clear, radius: 2, x: 0, y: 1)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Tab 1: Foolproof 1-Click Agent Store (`✦ 一键添加`)
+    // MARK: - Add applications
 
     private var sortedCatalog: [ProviderDescriptor] {
         ProviderCatalog.all.sorted { a, b in
@@ -162,8 +143,8 @@ struct InlineSettingsView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
 
-                        if installed {
-                            Text(desc.id == "dsh" && scan.hasDSHDesktopApp ? "桌面端已装" : "本机已装")
+                        if enabled || installed {
+                            Text(enabled ? "已添加" : (desc.id == "dsh" && scan.hasDSHDesktopApp ? "桌面端已装" : "本机已装"))
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(Color(red: 0.14, green: 0.76, blue: 0.50))
                                 .padding(.horizontal, 4.5)
@@ -174,7 +155,7 @@ struct InlineSettingsView: View {
                         }
                     }
 
-                    Text(desc.subtitle)
+                    Text(viewModel.connectionState(for: desc.id)?.detail ?? ((item(for: desc.id)?.isPending == true || item(for: desc.id)?.isStale == true) ? item(for: desc.id)?.subText : nil) ?? (desc.id == "gemini" ? (viewModel.geminiSyncHint ?? desc.subtitle) : desc.subtitle))
                         .font(.system(size: 9.8))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -184,7 +165,7 @@ struct InlineSettingsView: View {
                 catalogTrailingAction(for: desc, enabled: enabled, ready: ready)
             }
 
-            if expandedKeyID == desc.id {
+            if interaction.expandedKeyID == desc.id {
                 keyEditorBar(for: desc)
             }
         }
@@ -199,7 +180,12 @@ struct InlineSettingsView: View {
 
     @ViewBuilder
     private func catalogTrailingAction(for desc: ProviderDescriptor, enabled: Bool, ready: Bool) -> some View {
-        if !enabled {
+        if enabled, let state = viewModel.connectionState(for: desc.id), state.isBusy {
+            HStack(spacing: 5) {
+                DesktopConnectionProgress(state: state)
+                removeButton(for: desc)
+            }
+        } else if !enabled {
             Button {
                 handleOneClickAdd(desc)
             } label: {
@@ -211,6 +197,18 @@ struct InlineSettingsView: View {
                     .background(Capsule().fill(Color.accentColor))
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("add-provider-\(desc.id)")
+        } else if desktopClientMissing(desc) {
+            HStack(spacing: 5) {
+                Text("未安装").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                removeButton(for: desc)
+            }
+        } else if let live = item(for: desc.id), live.actionKind == "retry" || live.isStale {
+            HStack(spacing: 5) {
+                Button("重试") { viewModel.performCardAction(live) }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                removeButton(for: desc)
+            }
         } else if ready {
             HStack(spacing: 5) {
                 if let live = item(for: desc.id), !live.isPending {
@@ -219,24 +217,12 @@ struct InlineSettingsView: View {
                         .monospacedDigit()
                         .foregroundStyle(Color(red: 0.16, green: 0.78, blue: 0.50))
                 } else {
-                    Text("✓ 已启用")
+                    Text("待查询")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
 
-                Button {
-                    prefs.setProviderEnabled(desc.id, false)
-                    if expandedKeyID == desc.id {
-                        expandedKeyID = nil
-                        viewModel.onReleaseKeyFocus?()
-                    }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .help("从看板移除")
+                removeButton(for: desc)
             }
         } else {
             HStack(spacing: 4) {
@@ -252,25 +238,19 @@ struct InlineSettingsView: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    prefs.setProviderEnabled(desc.id, false)
-                    if expandedKeyID == desc.id {
-                        expandedKeyID = nil
-                        viewModel.onReleaseKeyFocus?()
-                    }
-                } label: {
-                    Image(systemName: "minus.circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .help("取消添加")
+                removeButton(for: desc)
             }
         }
     }
 
     private func quickConnectLabel(for desc: ProviderDescriptor) -> String {
+        if let live = configurationAction(for: desc) { return live.actionButtonTitle ?? "重试" }
+        if case .failed = viewModel.connectionState(for: desc.id) { return "重试" }
         switch desc.authStyle {
+        case .claudeCLI: return "连接 Claude Code"
+        case .geminiDesktop: return "从 Gemini 同步"
+        case .antigravityCLI:
+            return "接入说明"
         case .webLogin, .hybridDSH:
             return "立即登录"
         case .desktopKeychain:
@@ -278,32 +258,42 @@ struct InlineSettingsView: View {
         case .hybridCopilot:
             return scan.hasGHCLI ? "一键连接" : "填入 Token"
         case .apiKey:
-            return expandedKeyID == desc.id ? "收起" : "填入 Key"
+            return interaction.expandedKeyID == desc.id ? "收起" : "填入 Key"
         }
     }
 
     private func handleOneClickAdd(_ desc: ProviderDescriptor) {
-        prefs.setProviderEnabled(desc.id, true)
+        viewModel.addItemToPanel(desc.id)
+        if case .claudeCLI = desc.authStyle { viewModel.connectClaude(); return }
+        if case .geminiDesktop = desc.authStyle {
+            viewModel.syncGemini()
+            return
+        }
         if desc.needsManualKeyOnAdd,
            let secretKey = desc.primarySecretKey,
            prefs.credential(for: secretKey).isEmpty
         {
             withAnimation(.easeInOut(duration: 0.18)) {
-                expandedKeyID = desc.id
+                interaction.expandedKeyID = desc.id
             }
-        } else if desc.id == "copilot" && !scan.hasCopilotToken && scan.hasGHCLI {
+        } else if desc.id == "copilot" && !scan.hasCopilotToken && scan.hasGHCLI && prefs.credential(for: desc.primarySecretKey).isEmpty {
             viewModel.connectCopilotViaGHCLI()
         }
     }
 
     private func triggerQuickConnect(for desc: ProviderDescriptor) {
+        if let live = configurationAction(for: desc) { performConfigurationAction(live); return }
         if let webProvider = desc.webLoginProvider {
-            WebLoginController.shared.presentLogin(for: webProvider) { fresh in
-                viewModel.applyInteractiveLoginResult(fresh)
-            }
+            viewModel.presentWebLogin(for: webProvider)
             return
         }
         switch desc.authStyle {
+        case .claudeCLI:
+            viewModel.connectClaude()
+        case .geminiDesktop:
+            viewModel.syncGemini()
+        case .antigravityCLI:
+            viewModel.openExternalURL(AntigravityQuota.setupURL)
         case .desktopKeychain:
             if scan.isInstalled(desc.id) {
                 viewModel.authorizeDesktopKeychain(preferredID: desc.id)
@@ -323,85 +313,28 @@ struct InlineSettingsView: View {
 
     private func toggleKeyEditor(for id: String) {
         withAnimation(.easeInOut(duration: 0.18)) {
-            expandedKeyID = (expandedKeyID == id) ? nil : id
-            if expandedKeyID == nil { viewModel.onReleaseKeyFocus?() }
+            interaction.expandedKeyID = (interaction.expandedKeyID == id) ? nil : id
+            if interaction.expandedKeyID == nil { viewModel.onReleaseKeyFocus?() }
         }
         viewModel.onLayoutChange?()
     }
 
-    // MARK: - Tab 2: Manage & Reorder Enabled Services (`已启用`)
+    // MARK: - Global preferences and individual account configuration
 
-    private var enabledOrderedDescriptors: [ProviderDescriptor] {
-        prefs.normalizedProviderOrder.compactMap { id in
-            guard prefs.isProviderEnabled(id) else { return nil }
-            return ProviderCatalog.byID[id]
-        }
-    }
-
-    private var manageEnabledBody: some View {
-        VStack(spacing: 8) {
-            if enabledOrderedDescriptors.isEmpty {
-                VStack(spacing: 8) {
-                    Text("当前没有启用任何 Agent")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Button("✦ 去一键添加主流 Agent") {
-                        viewModel.settingsPage = "add"
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardBg))
-            } else {
-                let ordered = enabledOrderedDescriptors
-                let listHeight = min(CGFloat(ordered.count) * 35.0 + (expandedKeyID != nil ? 42.0 : 8.0), 270.0)
-                ScrollView(.vertical, showsIndicators: ordered.count > 7) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, desc in
-                            manageRow(for: desc)
-                                .opacity(draggingRowID == desc.id ? 0.35 : 1.0)
-                                .background(
-                                    GeometryReader { geo in
-                                        Color.clear.preference(
-                                            key: SettingsRowFrameKey.self,
-                                            value: [desc.id: geo.frame(in: .named("settingsRows"))]
-                                        )
-                                    }
-                                )
-                            if idx < ordered.count - 1 {
-                                Divider().opacity(0.45)
-                            }
-                        }
-                    }
-                    .coordinateSpace(name: "settingsRows")
-                    .onPreferenceChange(SettingsRowFrameKey.self) { rowFrames = $0 }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                }
-                .frame(height: listHeight)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardBg))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardStroke, lineWidth: 0.8))
-            }
-
+    private var settingsBody: some View {
+        VStack(spacing: 12) {
             globalPreferencesCard
-
+            Text("拖拽卡片调整顺序 · 右键卡片管理账号 · ⌘拖顶栏移动")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Text("拖拽 ≡ 或主面板卡片可排序 · ⌘拖顶栏改位置")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
                 Spacer()
-                Button("退出应用") {
-                    NSApplication.shared.terminate(nil)
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.red.opacity(0.85))
+                Button("退出应用") { NSApplication.shared.terminate(nil) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.red.opacity(0.85))
             }
-            .padding(.horizontal, 4)
-            .padding(.top, 1)
         }
     }
 
@@ -448,18 +381,10 @@ struct InlineSettingsView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardStroke, lineWidth: 0.8))
     }
 
-    private func manageRow(for desc: ProviderDescriptor) -> some View {
+    private func providerSettingsBody(for desc: ProviderDescriptor) -> some View {
         let ready = isReady(desc)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 14, height: 28)
-                    .contentShape(Rectangle())
-                    .gesture(rowDragGesture(for: desc.id))
-                    .help("按住上下拖动排序")
-
                 BrandBadge(id: desc.id)
                     .scaleEffect(0.90)
 
@@ -467,41 +392,56 @@ struct InlineSettingsView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
 
-                miniStatusPill(item: item(for: desc.id))
+                if let state = viewModel.connectionState(for: desc.id), state.isBusy {
+                    DesktopConnectionProgress(state: state)
+                } else {
+                    miniStatusPill(for: desc)
+                }
 
                 Spacer(minLength: 4)
 
-                if let actTitle = manageActionTitle(for: desc, ready: ready) {
+                if let actTitle = providerActionTitle(for: desc, ready: ready) {
                     Button(actTitle) {
-                        handleManageAction(for: desc, ready: ready)
+                        handleProviderAction(for: desc, ready: ready)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                 }
 
-                Toggle("", isOn: Binding(
-                    get: { prefs.isProviderEnabled(desc.id) },
-                    set: { val in
-                        prefs.setProviderEnabled(desc.id, val)
-                        if !val && expandedKeyID == desc.id {
-                            expandedKeyID = nil
-                            viewModel.onReleaseKeyFocus?()
-                        }
-                        viewModel.onLayoutChange?()
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+                removeButton(for: desc)
             }
             .frame(height: 31)
 
-            if expandedKeyID == desc.id {
+            Text(viewModel.connectionState(for: desc.id)?.detail ?? ((item(for: desc.id)?.isPending == true || item(for: desc.id)?.isStale == true) ? item(for: desc.id)?.subText : nil) ?? desc.subtitle)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 8)
+            if interaction.expandedKeyID == desc.id, desc.keyPlaceholder != nil {
                 keyEditorBar(for: desc)
                     .padding(.bottom, 5)
             }
         }
-        .padding(.vertical, 1)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12).fill(cardBg))
+        .help(viewModel.connectionState(for: desc.id)?.detail ?? desc.subtitle)
+    }
+
+    private func removeButton(for desc: ProviderDescriptor) -> some View {
+        Button("移除") {
+            if interaction.expandedKeyID == desc.id {
+                interaction.expandedKeyID = nil
+                if viewModel.focusedProviderID != desc.id { viewModel.onReleaseKeyFocus?() }
+            }
+            viewModel.removeItemFromPanel(desc.id)
+            if viewModel.focusedProviderID == desc.id { viewModel.closeInlineSettings() }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("移除\(desc.shortName)")
+        .accessibilityIdentifier("remove-provider-\(desc.id)")
+        .help("从看板移除，保留登录信息，可随时重新添加")
     }
 
     // MARK: - Inline Key Editor & Helpers
@@ -523,11 +463,11 @@ struct InlineSettingsView: View {
                 })
 
             Button("粘贴") {
-                if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                if let clip = clipboard()?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !clip.isEmpty
                 {
                     prefs.setCredential(clip, for: secretKey, immediate: true)
-                    expandedKeyID = nil
+                    interaction.expandedKeyID = nil
                     viewModel.onReleaseKeyFocus?()
                 }
             }
@@ -537,14 +477,14 @@ struct InlineSettingsView: View {
 
             if let portal = desc.keyPortalURL, let url = URL(string: portal) {
                 Button("获取") {
-                    NSWorkspace.shared.open(url)
+                    viewModel.openExternalURL(url)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
             }
 
             Button("保存") {
-                expandedKeyID = nil
+                interaction.expandedKeyID = nil
                 viewModel.onReleaseKeyFocus?()
                 Task { await viewModel.refresh(force: true) }
             }
@@ -553,36 +493,41 @@ struct InlineSettingsView: View {
         }
     }
 
-    private func rowDragGesture(for sourceID: String) -> some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .named("settingsRows"))
-            .onChanged { value in
-                if draggingRowID == nil { draggingRowID = sourceID }
-                let y = value.location.y
-                for candidate in enabledOrderedDescriptors where candidate.id != sourceID {
-                    guard let rect = rowFrames[candidate.id] else { continue }
-                    if y >= rect.minY && y <= rect.maxY {
-                        viewModel.moveItem(fromID: sourceID, toID: candidate.id)
-                        break
-                    }
-                }
-            }
-            .onEnded { _ in
-                draggingRowID = nil
-            }
-    }
-
     private func item(for id: String) -> QuotaItem? {
         viewModel.items.first(where: { $0.id == id })
     }
 
+    private func configurationAction(for desc: ProviderDescriptor) -> QuotaItem? {
+        if desktopClientMissing(desc) { return nil }
+        guard let live = item(for: desc.id), live.isPending,
+              ["open_app", "auth_desktop", "open_settings", "configure_token"].contains(live.actionKind ?? "") else { return nil }
+        return live
+    }
+
+    private func desktopClientMissing(_ desc: ProviderDescriptor) -> Bool {
+        if case .desktopKeychain = desc.authStyle { return !scan.isInstalled(desc.id) || !viewModel.canOpenProviderClient(desc.id) }
+        return false
+    }
+
+    private func performConfigurationAction(_ live: QuotaItem) {
+        if ["open_settings", "configure_token"].contains(live.actionKind ?? "") {
+            interaction.expandedKeyID = live.id
+            viewModel.onLayoutChange?()
+        } else { viewModel.performCardAction(live) }
+    }
+
     private func isReady(_ desc: ProviderDescriptor) -> Bool {
+        if let state = viewModel.connectionState(for: desc.id), case .failed = state { return false }
+        if let live = item(for: desc.id), live.isPending,
+           ["过期", "未绑定", "待授权"].contains(live.windowLabel ?? "") { return false }
         if let live = item(for: desc.id), !live.isPending { return true }
         let primaryVal = prefs.credential(for: desc.primarySecretKey)
         let secondaryVal = prefs.credential(for: desc.secondarySecretKey)
 
         switch desc.id {
+        case "gemini":   return false
         case "chatgpt":  return scan.hasCodexAuth || !primaryVal.isEmpty
-        case "claude":   return scan.hasClaudeCodeCreds || !primaryVal.isEmpty
+        case "claude":   return false
         case "copilot":  return scan.hasCopilotToken || !primaryVal.isEmpty
         case "dsh":      return scan.isInstalled("dsh") || !primaryVal.isEmpty || !secondaryVal.isEmpty
         case "qoder", "qwenwork":
@@ -592,39 +537,58 @@ struct InlineSettingsView: View {
         }
     }
 
-    private func manageActionTitle(for desc: ProviderDescriptor, ready: Bool) -> String? {
+    private func providerActionTitle(for desc: ProviderDescriptor, ready: Bool) -> String? {
+        if let state = viewModel.connectionState(for: desc.id), state.isBusy {
+            return desc.id == "claude" && viewModel.claudeRefreshState == nil ? "取消" : nil
+        }
+        if desktopClientMissing(desc) { return nil }
+        if let live = item(for: desc.id), live.actionKind == "retry" || live.isStale { return "重试" }
+        if let live = configurationAction(for: desc) { return live.actionButtonTitle }
+        if case .failed = viewModel.connectionState(for: desc.id) { return "重试" }
         switch desc.authStyle {
+        case .claudeCLI: return ready ? "刷新" : "连接"
+        case .geminiDesktop: return "同步"
+        case .antigravityCLI:
+            return "接入说明"
         case .webLogin:
             return ready ? "换号" : "登录"
         case .hybridDSH:
             return ready ? "Key" : "登录"
         case .desktopKeychain:
-            if ready { return nil }
+            if ready { return "打开客户端" }
             return scan.isInstalled(desc.id) ? "授权" : nil
         case .hybridCopilot:
             if ready { return "Token" }
             return scan.hasGHCLI ? "连接" : "Token"
         case .apiKey:
-            return expandedKeyID == desc.id ? "收起" : "Key"
+            return interaction.expandedKeyID == desc.id ? "收起" : "Key"
         }
     }
 
-    private func handleManageAction(for desc: ProviderDescriptor, ready: Bool) {
+    private func handleProviderAction(for desc: ProviderDescriptor, ready: Bool) {
+        if let live = item(for: desc.id), live.actionKind == "retry" || live.isStale { viewModel.performCardAction(live); return }
+        if desc.id == "claude", viewModel.connectionState(for: desc.id)?.isBusy == true {
+            viewModel.cancelClaudeConnection(); return
+        }
+        if let live = configurationAction(for: desc) { performConfigurationAction(live); return }
         switch desc.authStyle {
+        case .claudeCLI:
+            viewModel.connectClaude()
+        case .geminiDesktop:
+            viewModel.syncGemini()
+        case .antigravityCLI:
+            viewModel.openExternalURL(AntigravityQuota.setupURL)
         case .webLogin(let webProvider):
-            WebLoginController.shared.presentLogin(for: webProvider) { fresh in
-                viewModel.applyInteractiveLoginResult(fresh)
-            }
+            viewModel.presentWebLogin(for: webProvider, switchAccount: ready)
         case .hybridDSH:
             if ready {
                 toggleKeyEditor(for: desc.id)
             } else {
-                WebLoginController.shared.presentLogin(for: .deepseek) { fresh in
-                    viewModel.applyInteractiveLoginResult(fresh)
-                }
+                viewModel.presentWebLogin(for: .deepseek)
             }
         case .desktopKeychain:
-            viewModel.authorizeDesktopKeychain(preferredID: desc.id)
+            if ready { viewModel.openProviderClient(desc.id) }
+            else { viewModel.authorizeDesktopKeychain(preferredID: desc.id) }
         case .hybridCopilot:
             if !ready && scan.hasGHCLI && prefs.credential(for: desc.primarySecretKey).isEmpty {
                 viewModel.connectCopilotViaGHCLI()
@@ -636,9 +600,28 @@ struct InlineSettingsView: View {
         }
     }
 
+    private func pendingStatus(for desc: ProviderDescriptor) -> String {
+        if desktopClientMissing(desc) { return "未安装" }
+        if let item = item(for: desc.id), item.actionKind == "retry" || item.isStale { return "读取失败" }
+        if let state = viewModel.connectionState(for: desc.id), case .failed = state { return "连接失败" }
+        let label = item(for: desc.id)?.windowLabel
+        if label == "过期" {
+            return ["open_settings", "configure_token"].contains(item(for: desc.id)?.actionKind ?? "") ? "凭据失效" : "登录过期"
+        }
+        if label == "待授权" { return "待授权" }
+        switch desc.authStyle {
+        case .geminiDesktop: return "待同步"
+        case .desktopKeychain: return scan.isInstalled(desc.id) ? "待授权" : "未安装"
+        case .antigravityCLI: return "待接入"
+        case .claudeCLI, .webLogin, .hybridDSH: return isReady(desc) ? "待查询" : "待登录"
+        case .apiKey, .hybridCopilot: return isReady(desc) ? "待查询" : "待配置"
+        }
+    }
+
     @ViewBuilder
-    private func miniStatusPill(item: QuotaItem?) -> some View {
-        if let item, !item.isPending {
+    private func miniStatusPill(for desc: ProviderDescriptor) -> some View {
+        let item = item(for: desc.id)
+        if let item, !item.isPending, !item.isStale, viewModel.connectionState(for: desc.id) == nil {
             Text(item.remainingText)
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
@@ -647,7 +630,7 @@ struct InlineSettingsView: View {
                 .padding(.vertical, 1)
                 .background(Capsule().fill(Color(red: 0.14, green: 0.76, blue: 0.50).opacity(0.14)))
         } else {
-            Text(item?.windowLabel == "待授权" ? "待授权" : "待配置")
+            Text(pendingStatus(for: desc))
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 5)

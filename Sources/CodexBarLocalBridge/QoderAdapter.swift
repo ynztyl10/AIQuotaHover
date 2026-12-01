@@ -7,7 +7,7 @@ public enum QoderAdapter {
     ]
 
     static var authCandidateFiles: [URL] {
-        let appSupport = FileManager.default.homeDirectoryForCurrentUser
+        let appSupport = QuotaEnvironment.home
             .appendingPathComponent("Library/Application Support")
         return [
             appSupport.appendingPathComponent("com.qoder.app.stable/auth.v1.dat"),
@@ -48,7 +48,7 @@ public enum QoderAdapter {
             interactive: false
         )
         switch res.state {
-        case "needs_authorization":
+        case "needs_authorization", "cancelled":
             throw BridgeError.needsAuthorization("本机已就绪 · 授权一次即可")
         case "missing":
             throw BridgeError.notConfigured("未检测到 Qoder 登录态")
@@ -105,6 +105,7 @@ public enum QoderAdapter {
             else { return nil }
             let usedOpt = JSONUtil.double(d["used"] ?? d["consumed"])
             let remOpt = JSONUtil.double(d["remaining"] ?? d["available"] ?? d["left"])
+            guard usedOpt != nil || remOpt != nil else { return nil }
             let used = usedOpt ?? Swift.max(0, total - (remOpt ?? 0))
             let rem = remOpt ?? Swift.max(0, total - used)
             let remPct = JSONUtil.clamp((rem / total) * 100.0, min: 0, max: 100)

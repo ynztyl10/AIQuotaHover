@@ -1,0 +1,6 @@
+**Both round-two findings are closed.** I found no remaining blocker in either fix.
+
+1. **Copilot Token fallback.** The mounted settings view now reacts when `focusedProviderID` changes. It expands the Token editor for Copilot, clears the editor on Web or internal routes without a key placeholder, and calls the keyboard-focus release handler. The regression simulates signed-out `gh`, invokes the route-change handler on the same inspected view, verifies that the Token field appears, then switches to ChatGPT and verifies that the editor clears. [SettingsView.swift](/private/tmp/AIQuotaHover-chatgpt-readd/Sources/AIQuotaHover/SettingsView.swift:59) · [SimplifiedSettingsTests.swift](/private/tmp/AIQuotaHover-chatgpt-readd/Tests/AIQuotaHoverTests/SimplifiedSettingsTests.swift:8)
+2. **Status-menu Settings.** The `设置…` item calls `menuOpenSettings()`, which opens global settings and shows the panel. The controller regression asserts that the panel is visible, `settingsPage == "settings"`, and `focusedProviderID == nil`. [HoverApp.swift](/private/tmp/AIQuotaHover-chatgpt-readd/Sources/AIQuotaHover/HoverApp.swift:605) · [HoverControllerTests.swift](/private/tmp/AIQuotaHover-chatgpt-readd/Tests/AIQuotaHoverTests/HoverControllerTests.swift:93)
+
+This was a read-only source review. I made no edits and ran no tests.

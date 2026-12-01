@@ -1,4 +1,5 @@
 import AppKit
+import QuotaAdapters
 import QuartzCore
 import SwiftUI
 
@@ -18,7 +19,7 @@ final class SilentHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
-final class FloatingHoverPanel: NSPanel {
+class FloatingHoverPanel: NSPanel {
     var allowsKeyStatus: Bool = false
 
     init(contentRect: NSRect) {
@@ -44,8 +45,20 @@ final class FloatingHoverPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
-        guard allowsKeyStatus else { return false }
+        guard responder == nil || allowsKeyStatus else { return false }
         return super.makeFirstResponder(responder)
+    }
+
+    /// Order the nonactivating panel out so AppKit releases its keyboard focus.
+    /// Calling resignKey directly only invokes a lifecycle notification.
+    func endTextEditing(preservingVisibility: Bool, clearInputContext: () -> Void) {
+        guard allowsKeyStatus || isKeyWindow else { return }
+        let restoreVisibility = preservingVisibility && isVisible
+        _ = makeFirstResponder(nil)
+        orderOut(nil)
+        clearInputContext()
+        allowsKeyStatus = false
+        if restoreVisibility { orderFrontRegardless() }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -92,6 +105,7 @@ final class HoverStatusBarController: NSObject {
     private var outsideSince: Date?
     private var globalClickMonitor: Any?
     private var spaceChangeObserver: NSObjectProtocol?
+    private var appActivationObserver: NSObjectProtocol?
 
     private var shouldHoldPanelOpen: Bool {
         viewModel.isPinned
@@ -100,38 +114,59 @@ final class HoverStatusBarController: NSObject {
             || Date() < viewModel.holdPanelUntil
     }
 
-    override init() {
-        if UserDefaults.standard.object(forKey: Self.preferredPosDefaultsKey) == nil {
-            UserDefaults.standard.set(258.0, forKey: Self.preferredPosDefaultsKey)
+    struct Environment {
+        var mouse: @MainActor () -> NSPoint = { NSEvent.mouseLocation }
+        var modifiers: @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
+        var pressedButtons: @MainActor () -> Int = { NSEvent.pressedMouseButtons }
+        var currentEvent: @MainActor () -> NSEvent? = { NSApp.currentEvent }
+        var windowInfo: @MainActor () -> [[String: Any]]? = { CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] }
+        var buttonFrame: @MainActor (NSStatusBarButton?) -> NSRect? = { button in
+            guard let button, let win = button.window, button.bounds.width > 1 else { return nil }
+            let rect = win.convertToScreen(button.convert(button.bounds, to: nil))
+            return rect.width > 1 ? rect : nil
+        }
+        var addClickMonitor: @MainActor (@escaping (NSEvent) -> Void) -> Any? = { NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: $0) }
+        var removeClickMonitor: @MainActor (Any) -> Void = { NSEvent.removeMonitor($0) }
+        var showMenu: @MainActor (NSMenu, NSStatusBarButton) -> Void = { $0.popUp(positioning: nil, at: NSPoint(x: 0, y: $1.bounds.height + 4), in: $1) }
+        var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
+    }
+    private let environment: Environment
+
+    init(viewModel: QuotaViewModel? = nil, panel: FloatingHoverPanel? = nil,
+         statusItem: NSStatusItem? = nil, defaults: UserDefaults = QuotaEnvironment.defaults,
+         environment: Environment = Environment()) {
+        self.environment = environment
+        if defaults.object(forKey: Self.preferredPosDefaultsKey) == nil {
+            defaults.set(258.0, forKey: Self.preferredPosDefaultsKey)
         }
 
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.autosaveName = Self.autosaveKey
+        let item = statusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if statusItem == nil { item.autosaveName = Self.autosaveKey }
         self.statusItem = item
-        self.viewModel = QuotaViewModel()
-        self.panel = FloatingHoverPanel(contentRect: NSRect(x: 0, y: 0, width: 336, height: 318))
+        self.viewModel = viewModel ?? QuotaViewModel()
+        self.panel = panel ?? FloatingHoverPanel(contentRect: NSRect(x: 0, y: 0, width: 336, height: 318))
         super.init()
 
         setupPanel()
         setupStatusItem()
         setupGlobalMonitors()
 
-        viewModel.onStatusChange = { [weak self] urgent in
+        self.viewModel.onStatusChange = { [weak self] urgent in
             self?.updateStatusButtonAppearance(urgentItem: urgent)
         }
-        viewModel.onLayoutChange = { [weak self] in
+        self.viewModel.onLayoutChange = { [weak self] in
             self?.relayoutPanelIfVisible()
         }
-        viewModel.onRequestKeyFocus = { [weak self] in
+        self.viewModel.onRequestKeyFocus = { [weak self] in
             guard let self else { return }
             self.hostingView?.allowsTextInput = true
             self.panel.allowsKeyStatus = true
             self.panel.makeKey()
         }
-        viewModel.onReleaseKeyFocus = { [weak self] in
+        self.viewModel.onReleaseKeyFocus = { [weak self] in
             self?.releaseKeyFocusIfNeeded()
         }
-        viewModel.onEnsurePanelVisible = { [weak self] in
+        self.viewModel.onEnsurePanelVisible = { [weak self] in
             guard let self else { return }
             if !self.panel.isVisible || self.isClosing {
                 self.showPanel()
@@ -140,22 +175,27 @@ final class HoverStatusBarController: NSObject {
                 self.installOutsideClickMonitorIfNeeded()
             }
         }
-        viewModel.onExitInlineSettings = { [weak self] in
+        self.viewModel.onExitInlineSettings = { [weak self] in
             guard let self else { return }
             self.outsideSince = nil
             self.ensureDismissMonitorRunning()
             self.installOutsideClickMonitorIfNeeded()
         }
-        updateStatusButtonAppearance(urgentItem: viewModel.mostUrgentItem)
+        updateStatusButtonAppearance(urgentItem: self.viewModel.mostUrgentItem)
     }
 
     func stop() {
+        releaseKeyFocusIfNeeded(preservingVisibility: false)
         showWorkItem?.cancel()
         stopDismissMonitor()
         removeOutsideClickMonitor()
         if let obs = spaceChangeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             spaceChangeObserver = nil
+        }
+        if let obs = appActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appActivationObserver = nil
         }
         if let area = trackingArea, let button = statusItem.button {
             button.removeTrackingArea(area)
@@ -164,12 +204,10 @@ final class HoverStatusBarController: NSObject {
         viewModel.stop()
     }
 
-    private func releaseKeyFocusIfNeeded() {
-        guard panel.allowsKeyStatus else { return }
-        _ = panel.makeFirstResponder(nil)
-        hostingView?.allowsTextInput = false
-        panel.allowsKeyStatus = false
-        panel.resignKey()
+    private func releaseKeyFocusIfNeeded(preservingVisibility: Bool = true) {
+        panel.endTextEditing(preservingVisibility: preservingVisibility) {
+            hostingView?.allowsTextInput = false
+        }
     }
 
     private func setupPanel() {
@@ -205,6 +243,13 @@ final class HoverStatusBarController: NSObject {
     }
 
     private func setupGlobalMonitors() {
+        appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            MainActor.assumeIsolated { self?.releaseKeyFocusIfNeeded() }
+        }
         spaceChangeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
@@ -221,17 +266,19 @@ final class HoverStatusBarController: NSObject {
 
     private func installOutsideClickMonitorIfNeeded() {
         guard globalClickMonitor == nil else { return }
-        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        globalClickMonitor = environment.addClickMonitor { [weak self] _ in
             guard let strongSelf = self else { return }
             Task { @MainActor in
-                guard strongSelf.panel.isVisible,
-                      !strongSelf.viewModel.isPinned,
-                      !strongSelf.viewModel.isPerformingModalAction
-                else { return }
-                let mouse = NSEvent.mouseLocation
+                guard strongSelf.panel.isVisible else { return }
+                let mouse = strongSelf.environment.mouse()
                 let inPanel = strongSelf.panel.frame.contains(mouse)
                 let inButton = strongSelf.statusButtonScreenFrame()?.contains(mouse) ?? false
                 if !inPanel && !inButton {
+                    // A pinned panel may stay visible, but it must not keep editing
+                    // after the user clicks back into Calendar or another app.
+                    strongSelf.releaseKeyFocusIfNeeded()
+                    guard !strongSelf.viewModel.isPinned,
+                          !strongSelf.viewModel.isPerformingModalAction else { return }
                     strongSelf.viewModel.isShowingSettings = false
                     strongSelf.viewModel.holdPanelUntil = .distantPast
                     strongSelf.forceHideImmediately()
@@ -242,13 +289,13 @@ final class HoverStatusBarController: NSObject {
 
     private func removeOutsideClickMonitor() {
         if let monitor = globalClickMonitor {
-            NSEvent.removeMonitor(monitor)
+            environment.removeClickMonitor(monitor)
             globalClickMonitor = nil
         }
     }
 
-    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else { return }
+    @objc func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        guard let event = environment.currentEvent() else { return }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             showContextMenu()
         } else if !panel.isVisible || isClosing {
@@ -271,7 +318,7 @@ final class HoverStatusBarController: NSObject {
             button.image = img
         }
 
-        if AppPreferences.shared.showPercentInMenuBar, let item = urgentItem {
+        if viewModel.prefs.showPercentInMenuBar, let item = urgentItem {
             let pctStr = " \(Int(item.remainingPercent.rounded()))%"
             button.attributedTitle = NSAttributedString(
                 string: pctStr,
@@ -287,8 +334,8 @@ final class HoverStatusBarController: NSObject {
         }
     }
 
-    private func scheduleHoverOpen() {
-        if NSEvent.modifierFlags.contains(.command) || NSEvent.pressedMouseButtons != 0 {
+    func scheduleHoverOpen() {
+        if environment.modifiers().contains(.command) || environment.pressedButtons() != 0 {
             return
         }
         if panel.isVisible && !isClosing {
@@ -302,9 +349,9 @@ final class HoverStatusBarController: NSObject {
             Task { @MainActor in
                 guard let self,
                       let btnFrame = self.statusButtonScreenFrame(),
-                      btnFrame.contains(NSEvent.mouseLocation),
-                      !NSEvent.modifierFlags.contains(.command),
-                      NSEvent.pressedMouseButtons == 0,
+                      btnFrame.contains(self.environment.mouse()),
+                      !self.environment.modifiers().contains(.command),
+                      self.environment.pressedButtons() == 0,
                       !self.hasCompetingPopupOrNotification(near: btnFrame)
                 else { return }
                 self.showPanel()
@@ -315,12 +362,7 @@ final class HoverStatusBarController: NSObject {
     }
 
     private func statusButtonScreenFrame() -> NSRect? {
-        guard let button = statusItem.button,
-              let win = button.window,
-              button.bounds.width > 1
-        else { return nil }
-        let screenRect = win.convertToScreen(button.convert(button.bounds, to: nil))
-        return screenRect.width > 1 ? screenRect : nil
+        environment.buttonFrame(statusItem.button)
     }
 
     private func resolveScreenAndVisibleFrame(for btnFrame: NSRect) -> (screen: NSScreen?, visibleFrame: NSRect) {
@@ -350,8 +392,8 @@ final class HoverStatusBarController: NSObject {
 
     /// Dynamically inspects screen geometry (`NSScreen.frame.maxY - visibleFrame.maxY`) and CoreGraphics
     /// window metadata so we never overlap an open menu/popover or top-right Notification Center banner.
-    private func hasCompetingPopupOrNotification(near btnFrame: NSRect) -> Bool {
-        guard let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+    func hasCompetingPopupOrNotification(near btnFrame: NSRect) -> Bool {
+        guard let infoList = environment.windowInfo() else {
             return false
         }
         let myPID = ProcessInfo.processInfo.processIdentifier
@@ -392,7 +434,7 @@ final class HoverStatusBarController: NSObject {
         return false
     }
 
-    private func showPanel() {
+    func showPanel() {
         guard let btnFrame = statusButtonScreenFrame() else { return }
         showWorkItem?.cancel()
         hideGeneration &+= 1
@@ -430,11 +472,11 @@ final class HoverStatusBarController: NSObject {
         Task { await viewModel.refreshIfStale(maxAge: 30) }
     }
 
-    private func hidePanelAnimated() {
+    func hidePanelAnimated() {
         guard panel.isVisible, !isClosing else { return }
         isClosing = true
         panel.ignoresMouseEvents = true
-        releaseKeyFocusIfNeeded()
+        releaseKeyFocusIfNeeded(preservingVisibility: false)
         hideGeneration &+= 1
         let expectedGen = hideGeneration
 
@@ -458,12 +500,12 @@ final class HoverStatusBarController: NSObject {
         }
     }
 
-    private func forceHideImmediately() {
+    func forceHideImmediately() {
         showWorkItem?.cancel()
         isClosing = false
         outsideSince = nil
         panel.ignoresMouseEvents = true
-        releaseKeyFocusIfNeeded()
+        releaseKeyFocusIfNeeded(preservingVisibility: false)
         removeOutsideClickMonitor()
         viewModel.setPanelVisible(false)
         panel.alphaValue = 0
@@ -471,7 +513,7 @@ final class HoverStatusBarController: NSObject {
         stopDismissMonitor()
     }
 
-    private func togglePin() {
+    func togglePin() {
         viewModel.isPinned.toggle()
         if !viewModel.isPinned {
             outsideSince = nil
@@ -495,17 +537,17 @@ final class HoverStatusBarController: NSObject {
         dismissCheckTimer = nil
     }
 
-    private func evaluateMouseHoverZone() {
+    func evaluateMouseHoverZone() {
         if !panel.isVisible {
             stopDismissMonitor()
             return
         }
-        if shouldHoldPanelOpen || isClosing || NSEvent.pressedMouseButtons != 0 {
+        if shouldHoldPanelOpen || isClosing || environment.pressedButtons() != 0 {
             outsideSince = nil
             return
         }
 
-        let mouse = NSEvent.mouseLocation
+        let mouse = environment.mouse()
         if let btnFrame = statusButtonScreenFrame() {
             let inMenuBarStrip = mouse.y >= (btnFrame.minY - 2)
             let horizontallyOutsideOurButton = (mouse.x < btnFrame.minX || mouse.x > btnFrame.maxX)
@@ -560,7 +602,7 @@ final class HoverStatusBarController: NSObject {
 
         menu.addItem(.separator())
 
-        let settingsItem = NSMenuItem(title: "面板服务设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
@@ -570,82 +612,67 @@ final class HoverStatusBarController: NSObject {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+        environment.showMenu(menu, button)
     }
 
-    @objc private func menuRefresh() { Task { await viewModel.refresh(force: true) } }
+    @objc func menuRefresh() { Task { await viewModel.refresh(force: true) } }
 
-    @objc private func menuTogglePin() {
+    @objc func menuTogglePin() {
         viewModel.isPinned.toggle()
         if viewModel.isPinned { showPanel() } else { forceHideImmediately() }
     }
 
-    @objc private func menuOpenSettings() {
-        viewModel.openInlineSettings()
+    @objc func menuOpenSettings() {
+        viewModel.openSettings()
         showPanel()
     }
 
-    @objc private func menuQuit() { NSApplication.shared.terminate(nil) }
+    @objc func menuQuit() { environment.terminate() }
+
+    func syncGemini() { viewModel.syncGemini() }
+    func connectClaude() { viewModel.connectClaude() }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: HoverStatusBarController?
-    private var lastExternalActiveApp: NSRunningApplication?
-    private var appActivateObserver: NSObjectProtocol?
+
+    struct Environment {
+        var anotherInstance: @MainActor () -> Bool = {
+            guard let bundleID = Bundle.main.bundleIdentifier else { return false }
+            return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }
+        }
+        var configureApplication: @MainActor () -> Void = {
+            if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
+        }
+        var makeController: @MainActor () -> HoverStatusBarController = { HoverStatusBarController() }
+        var installMenu: @MainActor (NSMenu) -> Void = { NSApp.mainMenu = $0 }
+        var terminate: @MainActor () -> Void = { NSApp.terminate(nil) }
+        var stopCommands: () -> Void = { ClaudeCommand.terminateAll() }
+        var arguments: [String] = ProcessInfo.processInfo.arguments
+    }
+    private let environment: Environment
+    init(environment: Environment = Environment()) {
+        self.environment = environment
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let bundleID = Bundle.main.bundleIdentifier {
-            let currentPID = ProcessInfo.processInfo.processIdentifier
-            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
-            if !others.isEmpty {
-                NSApp.terminate(nil)
-                return
-            }
-        }
-        if NSApp.activationPolicy() != .accessory {
-            NSApp.setActivationPolicy(.accessory)
-        }
+        if environment.anotherInstance() { environment.terminate(); return }
+        environment.configureApplication()
         installStandardEditMenu()
-        trackExternalFrontmostApp()
-        self.controller = HoverStatusBarController()
+        self.controller = environment.makeController()
+        // Explicit local launch action uses the same permission and sync flow as the card.
+        if environment.arguments.contains("--connect-claude") { controller?.connectClaude() }
+        if environment.arguments.contains("--sync-gemini") {
+            controller?.syncGemini()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if let obs = appActivateObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(obs)
-            appActivateObserver = nil
-        }
         controller?.stop()
-    }
-
-    func applicationDidBecomeActive(_ notification: Notification) {
-        guard !WebLoginController.shared.isWindowVisible,
-              let prev = lastExternalActiveApp,
-              !prev.isTerminated
-        else { return }
-        prev.activate()
-    }
-
-    private func trackExternalFrontmostApp() {
-        let myPID = ProcessInfo.processInfo.processIdentifier
-        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != myPID {
-            lastExternalActiveApp = front
-        }
-        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.processIdentifier != myPID
-            else { return }
-            let pid = app.processIdentifier
-            Task { @MainActor [weak self] in
-                self?.lastExternalActiveApp = NSRunningApplication(processIdentifier: pid)
-            }
-        }
+        environment.stopCommands()
     }
 
     private func installStandardEditMenu() {
@@ -661,7 +688,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
-        NSApp.mainMenu = mainMenu
+        environment.installMenu(mainMenu)
     }
 }
 

@@ -21,9 +21,9 @@ enum ProviderConstants {
 
     static func findExecutable(_ binaryName: String) -> String? {
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser.path
+        let home = QuotaEnvironment.home.path
         var searchDirs: [String] = []
-        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+        if let envPath = QuotaEnvironment.environment["PATH"] {
             searchDirs.append(contentsOf: envPath.components(separatedBy: ":").filter { !$0.isEmpty })
         }
         searchDirs.append(contentsOf: [
@@ -34,6 +34,7 @@ enum ProviderConstants {
             "\(home)/.nix-profile/bin",
             "/run/current-system/sw/bin"
         ])
+        if let override = QuotaEnvironment.executableDirectories { searchDirs = override }
         var seen = Set<String>()
         for dir in searchDirs where seen.insert(dir).inserted {
             let candidate = (dir as NSString).appendingPathComponent(binaryName)
@@ -51,7 +52,7 @@ enum ProviderConstants {
             }
         }
         let fm = FileManager.default
-        let homeApps = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        let homeApps = QuotaEnvironment.home.appendingPathComponent("Applications")
         let appDirs = [URL(fileURLWithPath: "/Applications"), homeApps]
         for dir in appDirs {
             for name in appNames {
@@ -73,7 +74,7 @@ enum ProviderConstants {
             return true
         }
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
+        let home = QuotaEnvironment.home
         return homeRelativePaths.contains { rel in
             fm.fileExists(atPath: home.appendingPathComponent(rel).path)
         }
@@ -112,6 +113,9 @@ enum BalancePolicy {
 }
 
 enum ProviderAuthStyle {
+    case geminiDesktop
+    case claudeCLI
+    case antigravityCLI
     case webLogin(WebLoginProvider)
     case desktopKeychain(bundleIDs: [String], appNames: [String])
     case apiKey(placeholder: String, portalURL: String)
@@ -179,12 +183,12 @@ enum ProviderCatalog {
             id: "claude",
             title: "Claude / Claude Code",
             shortName: "Claude",
-            subtitle: "自动读本地 CLI 凭证或网页一键登录 · 5h/周配额",
+            subtitle: "需支持 Claude Code 的订阅 · 复用 CLI 登录 · 5h/周配额",
             kind: "quota",
             defaultWindowLabel: "5h",
             primarySecretKey: "claudeCookie",
             secondarySecretKey: nil,
-            authStyle: .webLogin(.claude)
+            authStyle: .claudeCLI
         ),
         ProviderDescriptor(
             id: "chatgpt",
@@ -266,14 +270,25 @@ enum ProviderCatalog {
         ),
         ProviderDescriptor(
             id: "gemini",
-            title: "Gemini Advanced",
+            title: "Gemini",
             shortName: "Gemini",
-            subtitle: "Google 账号一键网页登录 · 5h/周窗口余量",
+            subtitle: "在 Gemini 用量限额页手动同步",
             kind: "quota",
             defaultWindowLabel: "周期",
             primarySecretKey: "geminiCookie",
             secondarySecretKey: nil,
-            authStyle: .webLogin(.gemini)
+            authStyle: .geminiDesktop
+        ),
+        ProviderDescriptor(
+            id: "antigravity",
+            title: "Google Antigravity",
+            shortName: "Antigravity",
+            subtitle: "模型组额度 · 使用本机 agy 登录账号",
+            kind: "quota",
+            defaultWindowLabel: "周期",
+            primarySecretKey: nil,
+            secondarySecretKey: nil,
+            authStyle: .antigravityCLI
         ),
         ProviderDescriptor(
             id: "volcark",
@@ -336,7 +351,7 @@ enum ProviderCatalog {
     /// Preserves default visual card priority order on dashboard.
     static let defaultOrder: [String] = [
         "chatgpt", "cursor", "claude", "workbuddy", "qoder", "qwenwork",
-        "copilot", "gemini", "volcark", "glm", "minimax", "kimi", "dsh"
+        "copilot", "gemini", "antigravity", "volcark", "glm", "minimax", "kimi", "dsh"
     ]
 
     static let byID: [String: ProviderDescriptor] = Dictionary(
@@ -359,9 +374,9 @@ struct LocalAppScanResult {
 
     static func scan() -> LocalAppScanResult {
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
+        let home = QuotaEnvironment.home
 
-        let codexHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
+        let codexHome = QuotaEnvironment.environment["CODEX_HOME"]
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent(".codex")
         let hasCodexAuth = fm.fileExists(atPath: codexHome.appendingPathComponent("auth.json").path)
@@ -377,7 +392,7 @@ struct LocalAppScanResult {
         )
 
         let hasClaudeCodeCreds = fm.fileExists(atPath: home.appendingPathComponent(".claude/.credentials.json").path)
-        let hasClaude = hasClaudeCodeCreds || ProviderConstants.isAppOrSupportPresent(
+        let hasClaude = ProviderConstants.findExecutable("claude") != nil || hasClaudeCodeCreds || ProviderConstants.isAppOrSupportPresent(
             bundleIDs: ["com.anthropic.claudefordesktop"],
             appNames: ["Claude.app"],
             homeRelativePaths: [".claude"]
@@ -408,6 +423,15 @@ struct LocalAppScanResult {
         let hasDSH = hasDSHDesktop || fm.fileExists(atPath: home.appendingPathComponent(".dsh").path)
 
         var installed = Set<String>()
+        if NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.GeminiMacOS") != nil {
+            installed.insert("gemini")
+        }
+        if ProviderConstants.findExecutable("agy") != nil || ProviderConstants.isAppOrSupportPresent(
+            bundleIDs: ["com.google.antigravity", "com.google.antigravity-ide"],
+            appNames: ["Antigravity.app", "Antigravity IDE.app"]
+        ) {
+            installed.insert("antigravity")
+        }
         if hasChatGPT { installed.insert("chatgpt") }
         if hasCursor { installed.insert("cursor") }
         if hasClaude { installed.insert("claude") }

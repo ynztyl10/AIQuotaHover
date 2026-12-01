@@ -5,29 +5,35 @@ import Security
 enum KeychainReadResult {
     case password(Data)
     case needsAuthorization
+    case cancelled
     case missing
 }
 
 final class SafeStorageReader {
-    static let shared = SafeStorageReader()
+    static var shared: SafeStorageReader { QuotaEnvironment.storageReader ?? liveShared }
+    private static let liveShared = SafeStorageReader()
 
     private let lock = NSLock()
     private var cachedKeys: [String: Data] = [:]
 
-    private init() {}
+    private let readPassword: (String, Bool) -> KeychainReadResult
+
+    init(readPassword: @escaping (String, Bool) -> KeychainReadResult = { SafeStorageReader.readKeychainPassword(service: $0, interactive: $1) }) {
+        self.readPassword = readPassword
+    }
 
     /// Reads an Electron `safeStorage` ("v10"...) encrypted file using macOS Login Keychain.
-    /// When `interactive == false`, sets `kSecUseAuthenticationUISkip` so background refreshes
+    /// When `interactive == false`, sets `kSecUseAuthenticationUIFail` so background refreshes
     /// NEVER trigger unexpected macOS Keychain popups.
     func decryptFile(
         candidateFiles: [URL],
         candidateServices: [String],
         interactive: Bool
     ) -> (state: String, plaintext: Data?, matchedService: String?) {
-        guard let cipherData = candidateFiles
+        let cipherCandidates = candidateFiles
             .compactMap({ try? Data(contentsOf: $0) })
-            .first(where: { $0.starts(with: Data("v10".utf8)) })
-        else {
+            .filter { $0.starts(with: Data("v10".utf8)) }
+        guard !cipherCandidates.isEmpty else {
             // Check fallback plaintext .json if degraded mode was ever used
             for file in candidateFiles {
                 let jsonURL = URL(fileURLWithPath: file.path + ".json")
@@ -42,21 +48,24 @@ final class SafeStorageReader {
 
         for service in candidateServices {
             if let cachedKey = getCachedKey(for: service),
-               let plain = Self.decryptV10(cipherData, symmetricKey: cachedKey)
+               let plain = cipherCandidates.lazy.compactMap({ Self.decryptV10($0, symmetricKey: cachedKey) }).first
             {
                 return ("available", plain, service)
             }
 
-            switch Self.readKeychainPassword(service: service, interactive: interactive) {
+            switch readPassword(service, interactive) {
             case .password(let passwordData):
                 if let key = Self.derivePBKDF2Key(password: passwordData),
-                   let plain = Self.decryptV10(cipherData, symmetricKey: key)
+                   let plain = cipherCandidates.lazy.compactMap({ Self.decryptV10($0, symmetricKey: key) }).first
                 {
                     setCachedKey(key, for: service)
                     return ("available", plain, service)
                 }
             case .needsAuthorization:
                 sawAuthRequired = true
+            case .cancelled:
+                // Respect cancellation instead of opening another candidate's prompt.
+                return ("cancelled", nil, nil)
             case .missing:
                 continue
             }
@@ -100,7 +109,8 @@ final class SafeStorageReader {
         return body()
     }
 
-    static func readKeychainPassword(service: String, interactive: Bool) -> KeychainReadResult {
+    static func readKeychainPassword(service: String, interactive: Bool,
+                                    queryItem: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>) -> OSStatus = { SecItemCopyMatching($0, $1) }) -> KeychainReadResult {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -108,12 +118,12 @@ final class SafeStorageReader {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         if !interactive {
-            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
         }
 
         var result: AnyObject?
         let status = withKeychainUI(allowed: interactive) {
-            SecItemCopyMatching(query as CFDictionary, &result)
+            queryItem(query as CFDictionary, &result)
         }
         switch status {
         case errSecSuccess:
@@ -122,7 +132,9 @@ final class SafeStorageReader {
             }
             // Strip trailing newline if present when stored as UTF-8 string
             return .password(data)
-        case errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled:
+        case errSecUserCanceled:
+            return .cancelled
+        case errSecInteractionNotAllowed, errSecAuthFailed:
             return .needsAuthorization
         case errSecItemNotFound:
             return .missing

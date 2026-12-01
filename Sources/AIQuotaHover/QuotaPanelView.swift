@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-private struct CardFramePreferenceKey: PreferenceKey {
+struct CardFramePreferenceKey: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
@@ -36,7 +36,7 @@ struct BrandBadge: View {
             return [Color(red: 0.00, green: 0.49, blue: 0.99), Color(red: 0.05, green: 0.32, blue: 0.86)]
         case "copilot":
             return [Color(red: 0.22, green: 0.36, blue: 0.92), Color(red: 0.48, green: 0.22, blue: 0.88)]
-        case "gemini":
+        case "gemini", "antigravity":
             return [Color(red: 0.30, green: 0.52, blue: 0.97), Color(red: 0.62, green: 0.42, blue: 0.92)]
         case "qoder":
             return [Color(red: 0.16, green: 0.44, blue: 0.96), Color(red: 0.11, green: 0.30, blue: 0.84)]
@@ -63,6 +63,7 @@ struct BrandBadge: View {
         case "workbuddy": return "briefcase.fill"
         case "copilot": return "airplane.circle.fill"
         case "gemini": return "sparkle"
+        case "antigravity": return "arrow.up.forward"
         case "qoder": return "chevron.left.forwardslash.chevron.right"
         case "qwenwork": return "bolt.fill"
         case "claude": return "sun.max.fill"
@@ -92,13 +93,67 @@ struct BrandBadge: View {
     }
 }
 
+struct DesktopConnectionProgress: View {
+    let state: DesktopConnectionState
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+            Text(state.title).lineLimit(1)
+        }
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(.secondary)
+        .help(state.detail)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct QuotaBentoTile: View {
     let item: QuotaItem
     let now: Date
     var onAction: () -> Void
     var onRemove: (() -> Void)? = nil
+    var onConfigure: (() -> Void)? = nil
+    var geminiSyncHint: String? = nil
+    var isSyncingGemini = false
+    var desktopConnectionState: DesktopConnectionState? = nil
+    var onCancel: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovering: Bool = false
+    @State var isHovering: Bool = false
+
+    private var desktopBusyTitle: String? {
+        guard let state = desktopConnectionState, state.isBusy else { return nil }
+        return state.title
+    }
+
+    private var secondaryText: String {
+        guard item.geminiSyncedAt != nil else { return item.subText ?? "剩余" }
+        return item.subText?.components(separatedBy: " · ")
+            .first(where: { !$0.hasPrefix((item.windowLabel ?? "") + " ") }) ?? "剩余"
+    }
+
+    private var syncTimestamp: String {
+        guard let date = item.geminiSyncedAt else { return "从 Gemini 同步" }
+        let format = DateFormatter()
+        format.dateFormat = Calendar.current.isDate(date, inSameDayAs: now) ? "HH:mm" : "M/d"
+        return format.string(from: date) + " 已同步"
+    }
+
+    private var syncFailed: Bool {
+        geminiSyncHint != nil && !isSyncingGemini
+    }
+
+    private var syncStatus: String {
+        if isSyncingGemini { return "正在同步…" }
+        return syncFailed ? "同步未完成" : syncTimestamp
+    }
+
+    private var geminiHelp: String {
+        let timestamp = item.geminiSyncedAt.map { "上次同步 " + $0.formatted() } ?? "尚未同步"
+        let details = item.quotaDetails.map { item.isPending ? "上次同步记录\n" + $0 : $0 }
+        return [geminiSyncHint, details, timestamp,
+                "打开 Gemini 用量限额页，点击此处更新"].compactMap { $0 }.joined(separator: "\n")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -112,7 +167,16 @@ struct QuotaBentoTile: View {
 
                 Spacer(minLength: 2)
 
-                if isHovering, let onRemove {
+                if desktopConnectionState?.isBusy == true, let onCancel {
+                    Button(action: onCancel) {
+                        Image(systemName: "xmark.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("取消 Claude 连接")
+                    .accessibilityLabel("取消 Claude 连接")
+                } else if isHovering, let onRemove {
                     Button(action: onRemove) {
                         Image(systemName: "xmark")
                             .font(.system(size: 8.5, weight: .bold))
@@ -144,9 +208,13 @@ struct QuotaBentoTile: View {
 
                 Button(action: onAction) {
                     HStack(spacing: 4) {
-                        Image(systemName: item.actionSymbolName)
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(btnTitle)
+                        if desktopConnectionState?.isBusy == true {
+                            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+                        } else {
+                            Image(systemName: item.actionSymbolName)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(desktopBusyTitle ?? btnTitle)
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -158,13 +226,15 @@ struct QuotaBentoTile: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled((item.id == "gemini" && isSyncingGemini) || desktopConnectionState?.isBusy == true)
 
                 Spacer(minLength: 8)
 
-                Text(item.countdownString(from: now))
+                Text(desktopConnectionState?.detail ?? (item.id == "gemini" ? geminiSyncHint : nil) ?? item.countdownString(from: now))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .help(desktopConnectionState?.detail ?? (item.id == "gemini" ? geminiHelp : item.countdownString(from: now)))
             } else {
                 Spacer(minLength: 8)
 
@@ -181,11 +251,12 @@ struct QuotaBentoTile: View {
                         .minimumScaleFactor(0.75)
 
                     if !item.isPending {
-                        Text(item.subText ?? "剩余")
+                        Text(secondaryText)
                             .font(.system(size: 10.5, weight: .medium, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .help(item.quotaDetails ?? item.subText ?? "剩余")
                     }
                     Spacer(minLength: 0)
                 }
@@ -215,16 +286,59 @@ struct QuotaBentoTile: View {
 
                 Spacer(minLength: 7)
 
-                HStack(spacing: 4) {
-                    Image(systemName: item.isStale ? "exclamationmark.triangle.fill" : (item.isPending ? "clock" : "arrow.clockwise"))
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(item.isStale ? Color.orange : Color.secondary.opacity(0.65))
+                if let state = desktopConnectionState {
+                    if state.isBusy {
+                        DesktopConnectionProgress(state: state)
+                    } else {
+                        Button(action: onAction) {
+                            Label("连接未完成 · 重试", systemImage: "exclamationmark.triangle")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                                .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .help(state.detail)
+                    }
+                } else if item.id == "gemini" {
+                    HStack(spacing: 6) {
+                        Button(action: onAction) {
+                            HStack(spacing: 4) {
+                                Image(systemName: syncFailed ? "exclamationmark.triangle" : (isSyncingGemini ? "hourglass" : "arrow.clockwise"))
+                                    .font(.system(size: 9, weight: .semibold))
+                                Text(syncStatus)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .foregroundStyle(syncFailed ? Color.orange : Color.secondary)
+                        .disabled(isSyncingGemini)
+                        .help(geminiHelp)
+                        .accessibilityLabel("从 Gemini 同步")
+                        .accessibilityValue(syncStatus)
+                        Link(destination: GeminiDesktopQuota.usagePage) {
+                            Image(systemName: "arrow.up.right.square")
+                        }
+                        .help("在默认浏览器查看")
+                        .accessibilityLabel("在默认浏览器查看")
+                    }
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: item.isStale ? "exclamationmark.triangle.fill" : (item.isPending ? "clock" : "arrow.clockwise"))
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(item.isStale ? Color.orange : Color.secondary.opacity(0.65))
 
-                    Text(item.countdownString(from: now))
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(item.isStale ? Color.orange : Color.secondary)
-                        .lineLimit(1)
+                        Text(item.countdownString(from: now))
+                            .help(item.quotaDetails ?? item.countdownString(from: now))
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(item.isStale ? Color.orange : Color.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
         }
@@ -248,6 +362,21 @@ struct QuotaBentoTile: View {
                     lineWidth: 0.8
                 )
         )
+        .contextMenu {
+            if item.isStale { Button("重试", action: onAction) }
+            if let onConfigure { Button("账号与配置", action: onConfigure) }
+            if item.id == "claude" {
+                if desktopConnectionState?.isBusy == true, let onCancel {
+                    Button("取消连接", action: onCancel)
+                } else {
+                    Button("刷新 Claude 额度", action: onAction)
+                }
+            }
+            if item.id == "gemini" {
+                Button("从 Gemini 同步", systemImage: "arrow.clockwise", action: onAction)
+                Link("在默认浏览器查看", destination: GeminiDesktopQuota.usagePage)
+            }
+        }
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.14)) {
                 isHovering = hovering
@@ -260,8 +389,10 @@ struct BalanceWideBar: View {
     let item: QuotaItem
     var onAction: () -> Void
     var onRemove: (() -> Void)? = nil
+    var onConfigure: (() -> Void)? = nil
+    var connectionState: DesktopConnectionState? = nil
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovering: Bool = false
+    @State var isHovering: Bool = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -271,7 +402,7 @@ struct BalanceWideBar: View {
                 Text(item.name)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text(item.subText ?? "账户余额 · 长期有效")
+                Text(item.isStale ? "更新失败 · 显示上次缓存" : (connectionState?.detail ?? item.subText ?? "账户余额 · 长期有效"))
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -279,7 +410,9 @@ struct BalanceWideBar: View {
 
             Spacer(minLength: 6)
 
-            if item.isPending, let btnTitle = item.actionButtonTitle {
+            if connectionState?.isBusy == true || (item.isPending && item.actionKind == "check_quota") {
+                DesktopConnectionProgress(state: connectionState ?? .restoringConnection)
+            } else if item.isPending, let btnTitle = item.actionButtonTitle {
                 Button(action: onAction) {
                     Text(btnTitle)
                         .font(.system(size: 11, weight: .semibold))
@@ -330,6 +463,10 @@ struct BalanceWideBar: View {
                     lineWidth: 0.8
                 )
         )
+        .contextMenu {
+            if item.isStale { Button("重试", action: onAction) }
+            if let onConfigure { Button("账号与配置", action: onConfigure) }
+        }
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.14)) {
                 isHovering = hovering
@@ -338,17 +475,26 @@ struct BalanceWideBar: View {
     }
 }
 
+final class DashboardInteraction: ObservableObject {
+    @Published var cardFrames: [String: CGRect] = [:]
+    @Published var cardsContainerSize: CGSize = .zero
+    @Published var draggingItem: QuotaItem?
+    @Published var dragStartRect: CGRect = .zero
+    @Published var dragTranslation: CGSize = .zero
+    @Published var isHoveringRemoveZone = false
+}
+
 struct QuotaPanelView: View {
     @ObservedObject var viewModel: QuotaViewModel
     var onTogglePin: () -> Void
+    @StateObject private var interaction: DashboardInteraction
+    init(viewModel: QuotaViewModel, onTogglePin: @escaping () -> Void, interaction: DashboardInteraction? = nil) {
+        self.viewModel = viewModel
+        self.onTogglePin = onTogglePin
+        self._interaction = StateObject(wrappedValue: interaction ?? DashboardInteraction())
+    }
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var cardFrames: [String: CGRect] = [:]
-    @State private var cardsContainerSize: CGSize = .zero
-    @State private var draggingItem: QuotaItem?
-    @State private var dragStartRect: CGRect = .zero
-    @State private var dragTranslation: CGSize = .zero
-    @State private var isHoveringRemoveZone: Bool = false
 
     private var gridColumns: [GridItem] {
         viewModel.gridItems.count == 1
@@ -386,24 +532,24 @@ struct QuotaPanelView: View {
 
     private var quotaDashboardBody: some View {
         VStack(spacing: 8) {
-            if let active = draggingItem {
+            if let active = interaction.draggingItem {
                 // Drag-mode header: transforms into a zero-layout-shift Trash Drop Bar
                 HStack(spacing: 5) {
-                    Image(systemName: isHoveringRemoveZone ? "trash.fill" : "trash")
+                    Image(systemName: interaction.isHoveringRemoveZone ? "trash.fill" : "trash")
                         .font(.system(size: 10.5, weight: .bold))
-                    Text(isHoveringRemoveZone ? "松手即可移除「\(active.name)」" : "拖到此处或拖出面板外即可移除")
+                    Text(interaction.isHoveringRemoveZone ? "松手即可移除「\(active.name)」" : "拖到此处或拖出面板外即可移除")
                         .font(.system(size: 11, weight: .semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(isHoveringRemoveZone ? Color.white : Color.red)
+                .foregroundStyle(interaction.isHoveringRemoveZone ? Color.white : Color.red)
                 .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(isHoveringRemoveZone ? Color.red.opacity(0.88) : Color.red.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                        .fill(interaction.isHoveringRemoveZone ? Color.red.opacity(0.88) : Color.red.opacity(colorScheme == .dark ? 0.16 : 0.10))
                 )
                 .padding(.bottom, 2)
             } else {
-                // Minimal Header with explicit "+ 添加" & "管理" buttons
+                // Minimal Header with explicit "+ 添加" & "设置" buttons
                 HStack(spacing: 5) {
                     Circle()
                         .fill(Color(red: 0.12, green: 0.78, blue: 0.53))
@@ -467,7 +613,7 @@ struct QuotaPanelView: View {
                     .help("一键添加主流 AI Agent / IDE")
 
                     Button {
-                        viewModel.openManageSettings()
+                        viewModel.openSettings()
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -476,7 +622,8 @@ struct QuotaPanelView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("管理已启用服务、排序与刷新频率")
+                    .help("设置刷新周期、状态栏与开机启动")
+                    .accessibilityIdentifier("open-global-settings")
                 }
                 .padding(.horizontal, 4)
                 .padding(.bottom, 2)
@@ -487,7 +634,7 @@ struct QuotaPanelView: View {
                     Image(systemName: "square.stack.3d.up.slash")
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Text("暂未启用任何服务卡片")
+                    Text("还没有添加额度卡片")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                     Button("+ 一键添加主流 Agent") {
@@ -508,9 +655,9 @@ struct QuotaPanelView: View {
             }
         }
         .onDisappear {
-            draggingItem = nil
-            dragTranslation = .zero
-            isHoveringRemoveZone = false
+            interaction.draggingItem = nil
+            interaction.dragTranslation = .zero
+            interaction.isHoveringRemoveZone = false
         }
     }
 
@@ -523,9 +670,14 @@ struct QuotaPanelView: View {
                             item: item,
                             now: viewModel.now,
                             onAction: { viewModel.performCardAction(item) },
-                            onRemove: { viewModel.removeItemFromPanel(item.id) }
+                            onRemove: { viewModel.removeItemFromPanel(item.id) },
+                            onConfigure: { viewModel.openSettings(focusing: item.id) },
+                            geminiSyncHint: viewModel.geminiSyncHint,
+                            isSyncingGemini: viewModel.readingGemini,
+                            desktopConnectionState: viewModel.connectionState(for: item.id),
+                            onCancel: item.id == "claude" && viewModel.claudeRefreshState == nil ? { viewModel.cancelClaudeConnection() } : nil
                         )
-                        .opacity(draggingItem?.id == item.id ? 0.22 : 1.0)
+                        .opacity(interaction.draggingItem?.id == item.id ? 0.22 : 1.0)
                         .background(
                             GeometryReader { geo in
                                 Color.clear.preference(
@@ -543,9 +695,11 @@ struct QuotaPanelView: View {
                 BalanceWideBar(
                     item: item,
                     onAction: { viewModel.performCardAction(item) },
-                    onRemove: { viewModel.removeItemFromPanel(item.id) }
+                    onRemove: { viewModel.removeItemFromPanel(item.id) },
+                    onConfigure: { viewModel.openSettings(focusing: item.id) },
+                    connectionState: viewModel.connectionState(for: item.id)
                 )
-                .opacity(draggingItem?.id == item.id ? 0.22 : 1.0)
+                .opacity(interaction.draggingItem?.id == item.id ? 0.22 : 1.0)
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -560,34 +714,34 @@ struct QuotaPanelView: View {
         .background(
             GeometryReader { geo in
                 Color.clear
-                    .onAppear { cardsContainerSize = geo.size }
-                    .onChange(of: geo.size) { _, newSize in cardsContainerSize = newSize }
+                    .onAppear { interaction.cardsContainerSize = geo.size }
+                    .onChange(of: geo.size) { _, newSize in interaction.cardsContainerSize = newSize }
             }
         )
         .coordinateSpace(name: "dashboardCards")
         .onPreferenceChange(CardFramePreferenceKey.self) { frames in
-            cardFrames = frames
+            interaction.cardFrames = frames
         }
         .overlay(alignment: .topLeading) {
-            if let active = draggingItem {
+            if let active = interaction.draggingItem {
                 Group {
                     if active.kind == "balance" {
-                        BalanceWideBar(item: active, onAction: {})
+                        BalanceWideBar(item: active, onAction: {}, connectionState: viewModel.connectionState(for: active.id))
                     } else {
-                        QuotaBentoTile(item: active, now: viewModel.now, onAction: {})
+                        QuotaBentoTile(item: active, now: viewModel.now, onAction: {}, desktopConnectionState: viewModel.connectionState(for: active.id))
                     }
                 }
-                .frame(width: dragStartRect.width, height: dragStartRect.height)
+                .frame(width: interaction.dragStartRect.width, height: interaction.dragStartRect.height)
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.red.opacity(isHoveringRemoveZone ? 0.75 : 0), lineWidth: 1.5)
+                        .strokeBorder(Color.red.opacity(interaction.isHoveringRemoveZone ? 0.75 : 0), lineWidth: 1.5)
                 )
-                .scaleEffect(isHoveringRemoveZone ? 0.90 : 1.03)
-                .opacity(isHoveringRemoveZone ? 0.78 : 1.0)
+                .scaleEffect(interaction.isHoveringRemoveZone ? 0.90 : 1.03)
+                .opacity(interaction.isHoveringRemoveZone ? 0.78 : 1.0)
                 .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 5)
                 .offset(
-                    x: dragStartRect.minX + dragTranslation.width,
-                    y: dragStartRect.minY + dragTranslation.height
+                    x: interaction.dragStartRect.minX + interaction.dragTranslation.width,
+                    y: interaction.dragStartRect.minY + interaction.dragTranslation.height
                 )
                 .allowsHitTesting(false)
             }
@@ -595,35 +749,35 @@ struct QuotaPanelView: View {
     }
 
     private func isLocationInRemoveZone(_ loc: CGPoint) -> Bool {
-        let w = max(cardsContainerSize.width, 280)
-        let h = max(cardsContainerSize.height, 48)
+        let w = max(interaction.cardsContainerSize.width, 280)
+        let h = max(interaction.cardsContainerSize.height, 48)
         return loc.y < -8 || loc.x < -22 || loc.x > w + 22 || loc.y > h + 16
     }
 
     private func cardReorderGesture(for item: QuotaItem) -> some Gesture {
         DragGesture(minimumDistance: 7, coordinateSpace: .named("dashboardCards"))
             .onChanged { value in
-                if draggingItem == nil {
-                    guard let startRect = cardFrames[item.id] else { return }
-                    draggingItem = item
-                    dragStartRect = startRect
+                if interaction.draggingItem == nil {
+                    guard let startRect = interaction.cardFrames[item.id] else { return }
+                    interaction.draggingItem = item
+                    interaction.dragStartRect = startRect
                 }
-                guard draggingItem?.id == item.id else { return }
-                dragTranslation = value.translation
+                guard interaction.draggingItem?.id == item.id else { return }
+                interaction.dragTranslation = value.translation
 
                 let loc = value.location
                 let shouldRemove = isLocationInRemoveZone(loc)
 
-                if shouldRemove != isHoveringRemoveZone {
+                if shouldRemove != interaction.isHoveringRemoveZone {
                     withAnimation(.easeInOut(duration: 0.14)) {
-                        isHoveringRemoveZone = shouldRemove
+                        interaction.isHoveringRemoveZone = shouldRemove
                     }
                 }
                 guard !shouldRemove else { return }
 
                 let candidates = item.kind == "balance" ? viewModel.balanceItems : viewModel.gridItems
                 for candidate in candidates where candidate.id != item.id {
-                    guard let rect = cardFrames[candidate.id] else { continue }
+                    guard let rect = interaction.cardFrames[candidate.id] else { continue }
                     let hitZone = rect.insetBy(dx: rect.width * 0.16, dy: rect.height * 0.16)
                     if hitZone.contains(loc) {
                         viewModel.moveItem(fromID: item.id, toID: candidate.id)
@@ -632,11 +786,11 @@ struct QuotaPanelView: View {
                 }
             }
             .onEnded { value in
-                let shouldRemove = draggingItem?.id == item.id && isLocationInRemoveZone(value.location)
+                let shouldRemove = interaction.draggingItem?.id == item.id && isLocationInRemoveZone(value.location)
                 withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.85)) {
-                    draggingItem = nil
-                    dragTranslation = .zero
-                    isHoveringRemoveZone = false
+                    interaction.draggingItem = nil
+                    interaction.dragTranslation = .zero
+                    interaction.isHoveringRemoveZone = false
                 }
                 if shouldRemove {
                     viewModel.removeItemFromPanel(item.id)

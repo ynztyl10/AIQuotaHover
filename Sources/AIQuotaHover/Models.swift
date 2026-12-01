@@ -1,87 +1,9 @@
 import AppKit
-import Carbon
 import Combine
 import Darwin
 import Foundation
 import QuotaAdapters
 import SwiftUI
-
-/// Vendor-neutral macOS Input Method (IME) guard powered by official Carbon `TextInputSources` metadata.
-/// Works generically for ALL macOS Input Methods — Apple Pinyin/Shuangpin/Wubi, Sogou, WeChat Input,
-/// Rime Squirrel, Baidu, iFlytek, Zhuyin, Cangjie, Japanese, Korean, etc. — without any brand hardcoding.
-@MainActor
-enum InputMethodGuard {
-    private static var workItem1: DispatchWorkItem?
-    private static var workItem2: DispatchWorkItem?
-
-    /// Returns the user's live active Input Method source ID if and only if the current keyboard input source
-    /// is a genuine Input Method (`kTISTypeKeyboardInputMode` or `kTISTypeKeyboardInputMethodWithoutModes`)
-    /// rather than a plain keyboard layout (`kTISTypeKeyboardLayout`, such as `ABC` / `U.S.`) or Roman sub-mode.
-    static func currentActiveIMESourceID() -> String? {
-        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
-            return nil
-        }
-        guard isNonRomanInputMethod(current),
-              let idPtr = TISGetInputSourceProperty(current, kTISPropertyInputSourceID)
-        else {
-            return nil
-        }
-        let sourceID = Unmanaged<CFString>.fromOpaque(idPtr).takeUnretainedValue() as String
-        return sourceID.isEmpty ? nil : sourceID
-    }
-
-    private static func isNonRomanInputMethod(_ source: TISInputSource) -> Bool {
-        guard let typePtr = TISGetInputSourceProperty(source, kTISPropertyInputSourceType) else {
-            return false
-        }
-        let sourceType = Unmanaged<CFString>.fromOpaque(typePtr).takeUnretainedValue() as String
-        let isIME = (sourceType == (kTISTypeKeyboardInputMode as String))
-            || (sourceType == (kTISTypeKeyboardInputMethodWithoutModes as String))
-        guard isIME else { return false }
-
-        if let idPtr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) {
-            let sid = (Unmanaged<CFString>.fromOpaque(idPtr).takeUnretainedValue() as String).lowercased()
-            if sid.contains(".roman") || sid.contains(".ascii") || sid.contains("keylayout.") {
-                return false
-            }
-        }
-        return true
-    }
-
-    private static func restoreIfFlippedToLayout(_ imeSourceID: String, expectedFrontmostPID: pid_t?) {
-        guard !imeSourceID.isEmpty else { return }
-        if let expectedPID = expectedFrontmostPID,
-           let front = NSWorkspace.shared.frontmostApplication,
-           front.processIdentifier != expectedPID
-        {
-            return
-        }
-        // Only intervene if a system modal (`SecurityAgent` / `SecureEventInput`) flipped away from the user's IME
-        guard currentActiveIMESourceID() == nil else { return }
-
-        let filter = [kTISPropertyInputSourceID as String: imeSourceID] as CFDictionary
-        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource],
-              let target = list.first,
-              isNonRomanInputMethod(target)
-        else { return }
-        TISSelectInputSource(target)
-    }
-
-    /// Used EXCLUSIVELY after system modal password/login sheets (`SecurityAgent` Keychain / `WKWebView` login)
-    /// that activate `SecureEventInput` and force a Roman keyboard layout.
-    static func restoreIMEAfterModal(savedIMESourceID: String?, expectedFrontmostPID: pid_t? = nil) {
-        guard let savedIMESourceID, !savedIMESourceID.isEmpty else { return }
-        workItem1?.cancel()
-        workItem2?.cancel()
-
-        let w1 = DispatchWorkItem { restoreIfFlippedToLayout(savedIMESourceID, expectedFrontmostPID: expectedFrontmostPID) }
-        let w2 = DispatchWorkItem { restoreIfFlippedToLayout(savedIMESourceID, expectedFrontmostPID: expectedFrontmostPID) }
-        workItem1 = w1
-        workItem2 = w2
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: w1)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: w2)
-    }
-}
 
 struct QuotaItem: Identifiable, Equatable, Codable {
     let id: String
@@ -90,11 +12,13 @@ struct QuotaItem: Identifiable, Equatable, Codable {
     let windowLabel: String?
     let remainingPercent: Double
     let remainingText: String
-    let subText: String?
+    var subText: String?
     let resetsAt: Date?
     let status: String        // "ok" | "warning" | "critical" | "pending"
     var isStale: Bool = false
     var actionKind: String? = nil
+    var quotaDetails: String? = nil
+    var geminiSyncedAt: Date? = nil
 
     var isPending: Bool {
         status == "pending" || !remainingPercent.isFinite || remainingPercent < 0
@@ -102,7 +26,11 @@ struct QuotaItem: Identifiable, Equatable, Codable {
 
     var actionButtonTitle: String? {
         switch actionKind {
-        case "login_gemini", "login_claude", "login_chatgpt", "login_cursor", "login_deepseek", "login_workbuddy":
+        case "check_quota": return "读取额度…"
+        case "connect_claude": return "连接 Claude Code"
+        case "setup_agy": return "接入说明"
+        case "sync_gemini": return "从 Gemini 同步"
+        case "login_claude", "login_chatgpt", "login_cursor", "login_deepseek", "login_workbuddy":
             return "立即登录"
         case "connect_copilot":
             return "一键连接"
@@ -112,8 +40,9 @@ struct QuotaItem: Identifiable, Equatable, Codable {
             return "打开登录"
         case "open_settings":
             return "填入 Key"
-        case "retry":
-            return "立即重试"
+        case "configure_token": return "修改 Token"
+        case "retry", "retry_login":
+            return "重试"
         default:
             return nil
         }
@@ -121,7 +50,10 @@ struct QuotaItem: Identifiable, Equatable, Codable {
 
     var actionSymbolName: String {
         switch actionKind {
-        case "login_gemini", "login_claude", "login_chatgpt", "login_cursor", "login_deepseek", "login_workbuddy":
+        case "check_quota": return "arrow.clockwise"
+        case "connect_claude": return "person.badge.key.fill"
+        case "sync_gemini": return "arrow.clockwise"
+        case "login_claude", "login_chatgpt", "login_cursor", "login_deepseek", "login_workbuddy":
             return "person.badge.key.fill"
         case "connect_copilot":
             return "bolt.horizontal.circle.fill"
@@ -129,9 +61,9 @@ struct QuotaItem: Identifiable, Equatable, Codable {
             return "lock.open.fill"
         case "open_app":
             return "arrow.up.forward.app.fill"
-        case "open_settings":
+        case "open_settings", "configure_token":
             return "key.fill"
-        case "retry":
+        case "retry", "retry_login":
             return "arrow.clockwise"
         default:
             return "gearshape.fill"
@@ -153,8 +85,9 @@ struct QuotaItem: Identifiable, Equatable, Codable {
     }
 
     func countdownString(from now: Date) -> String {
-        if isStale { return "网络波动 · 显示上次缓存" }
+        if isStale { return "更新失败 · 显示上次缓存" }
         if kind == "balance" { return subText ?? "长期有效" }
+        if id == "claude", !isPending, resetsAt == nil { return "悬停查看重置时间" }
         guard let target = resetsAt else {
             return isPending ? (subText ?? "待连接账号") : "周期自动刷新"
         }
@@ -187,37 +120,39 @@ final class AppPreferences: ObservableObject {
 
     @Published private(set) var enabledIDs: Set<String>
     @Published private(set) var credentials: [String: String]
+    private(set) var credentialRevisions: [String: Int] = [:]
 
     @Published var showPercentInMenuBar: Bool {
         didSet {
-            UserDefaults.standard.set(showPercentInMenuBar, forKey: "pref.menubar.showPercent")
+            defaults.set(showPercentInMenuBar, forKey: "pref.menubar.showPercent")
             scheduleNotify(immediate: true)
         }
     }
     @Published var refreshIntervalSeconds: Int {
         didSet {
-            UserDefaults.standard.set(refreshIntervalSeconds, forKey: "pref.refreshInterval")
+            defaults.set(refreshIntervalSeconds, forKey: "pref.refreshInterval")
             scheduleNotify(immediate: true)
         }
     }
     @Published var launchAtLogin: Bool {
         didSet {
-            UserDefaults.standard.set(launchAtLogin, forKey: "pref.launchAtLogin")
+            defaults.set(launchAtLogin, forKey: "pref.launchAtLogin")
             Self.updateLaunchAgent(enabled: launchAtLogin)
         }
     }
     @Published var providerOrder: [String] {
         didSet {
-            UserDefaults.standard.set(providerOrder, forKey: "pref.provider.order")
+            defaults.set(providerOrder, forKey: "pref.provider.order")
             onOrderChange?()
         }
     }
 
     var onChange: (() -> Void)?
+    var onCredentialChange: ((String) -> Void)?
     var onOrderChange: (() -> Void)?
 
     static var appConfigDir: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        QuotaEnvironment.home
             .appendingPathComponent(".config/ai-quota-hover")
     }
 
@@ -229,8 +164,11 @@ final class AppPreferences: ObservableObject {
         appConfigDir.appendingPathComponent("snapshot-cache.json")
     }
 
-    private init() {
-        let d = UserDefaults.standard
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = QuotaEnvironment.defaults) {
+        self.defaults = defaults
+        let d = defaults
         let loadedSecrets = (try? Data(contentsOf: Self.secretsFileURL))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
             ?? [:]
@@ -262,7 +200,7 @@ final class AppPreferences: ObservableObject {
                 if scan.hasClaudeCodeCreds { initialEnabled.insert(desc.id) }
             case "copilot":
                 if !hasExistingPrefs && scan.hasCopilotToken { initialEnabled.insert(desc.id) }
-            case "qoder", "qwenwork", "dsh":
+            case "qoder", "qwenwork", "dsh", "gemini":
                 if scan.isInstalled(desc.id) { initialEnabled.insert(desc.id) }
             default:
                 break
@@ -288,7 +226,7 @@ final class AppPreferences: ObservableObject {
         } else {
             enabledIDs.remove(id)
         }
-        UserDefaults.standard.set(enabled, forKey: "pref.show.\(id)")
+        defaults.set(enabled, forKey: "pref.show.\(id)")
         scheduleNotify(immediate: true)
     }
 
@@ -300,8 +238,10 @@ final class AppPreferences: ObservableObject {
     func setCredential(_ value: String, for key: String, immediate: Bool = false) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if credentials[key] == trimmed { return }
+        credentialRevisions[key, default: 0] += 1
         credentials[key] = trimmed
         persistSecrets()
+        onCredentialChange?(key)
         scheduleNotify(immediate: immediate)
     }
 
@@ -401,7 +341,7 @@ final class AppPreferences: ObservableObject {
     }
 
     private static func updateLaunchAgent(enabled: Bool) {
-        let plist = FileManager.default.homeDirectoryForCurrentUser
+        let plist = QuotaEnvironment.home
             .appendingPathComponent("Library/LaunchAgents/com.local.ai-quota-hover.plist")
         if enabled {
             let dir = plist.deletingLastPathComponent()
@@ -428,15 +368,6 @@ final class AppPreferences: ObservableObject {
             try? FileManager.default.removeItem(at: plist)
         }
     }
-}
-
-private actor PendingDesktopAuthGate {
-    static let shared = PendingDesktopAuthGate()
-    private var blockedIDs: Set<String> = []
-
-    func isBlocked(_ id: String) -> Bool { blockedIDs.contains(id) }
-    func markBlocked(_ id: String) { blockedIDs.insert(id) }
-    func clear(_ id: String) { blockedIDs.remove(id) }
 }
 
 enum HoverDataFetcher {
@@ -523,34 +454,20 @@ enum HoverDataFetcher {
     }
 
     static func fetchQoder() async -> FetchOutcome {
-        if await PendingDesktopAuthGate.shared.isBlocked("qoder") {
-            return .needsKeychainAuth("本机已就绪 · 授权一次即可")
-        }
         do {
             let snap = try await QoderAdapter.fetchSnapshot()
             return .success(toQuotaItem(snap, id: "qoder", name: "Qoder", windowLabel: "积分"))
         } catch {
-            let mapped = mapBridgeError(error)
-            if case .needsKeychainAuth = mapped {
-                await PendingDesktopAuthGate.shared.markBlocked("qoder")
-            }
-            return mapped
+            return mapBridgeError(error)
         }
     }
 
     static func fetchQwenWork() async -> FetchOutcome {
-        if await PendingDesktopAuthGate.shared.isBlocked("qwenwork") {
-            return .needsKeychainAuth("本机已就绪 · 授权一次即可")
-        }
         do {
             let snap = try await QwenWorkAdapter.fetchSnapshot()
             return .success(toQuotaItem(snap, id: "qwenwork", name: "千问Work", windowLabel: "积分"))
         } catch {
-            let mapped = mapBridgeError(error)
-            if case .needsKeychainAuth = mapped {
-                await PendingDesktopAuthGate.shared.markBlocked("qwenwork")
-            }
-            return mapped
+            return mapBridgeError(error)
         }
     }
 
@@ -566,9 +483,6 @@ enum HoverDataFetcher {
         }
     }
 
-    static func clearDesktopGate(_ id: String) async {
-        await PendingDesktopAuthGate.shared.clear(id)
-    }
 }
 
 @MainActor
@@ -578,11 +492,35 @@ final class QuotaViewModel: ObservableObject {
     @Published var isRefreshing: Bool = false
     @Published var isPinned: Bool = false
     @Published var isShowingSettings: Bool = false
-    @Published var settingsPage: String = "add" // "add" | "manage"
+    @Published var settingsPage: String = "add" // "add" | "settings"
     @Published var focusedProviderID: String? = nil
     @Published var isPerformingModalAction: Bool = false
     @Published var holdPanelUntil: Date = .distantPast
     @Published var now: Date = Date()
+    @Published private(set) var geminiSyncHint: String?
+    @Published private(set) var readingGemini = false
+    @Published private(set) var desktopConnectionStates: [String: DesktopConnectionState] = [:]
+    @Published private(set) var claudeRefreshState: DesktopConnectionState?
+    private var claudeConnectionTask: Task<Void, Never>?
+    private var claudeBackgroundTask: Task<FetchOutcome, Never>?
+    private var retiringClaudeConnectionTask: Task<Void, Never>?
+    private var copilotConnectionTask: Task<Void, Never>?
+    private var webLoginAttempts: [String: UUID] = [:]
+    @Published private var refreshingProviderIDs: Set<String> = []
+    func connectionState(for id: String) -> DesktopConnectionState? {
+        if let state = desktopConnectionStates[id], state.isBusy { return state }
+        return (id == "claude" ? claudeRefreshState : nil)
+            ?? (refreshingProviderIDs.contains(id) ? .restoringConnection : nil)
+            ?? desktopConnectionStates[id]
+            ?? (items.contains { $0.id == id && $0.isPending && $0.actionKind == "check_quota" } ? .restoringConnection : nil)
+    }
+    private let desktopConnectionController: DesktopConnectionController
+    private let claudeService: ClaudeCLIService
+    private let environment: Environment
+    private var providerRevisions = ProviderUpdateRevisions()
+    private var membershipVersions: [String: UInt64] = [:]
+    private let geminiSyncController: GeminiSyncController
+    private var geminiSyncTask: Task<Void, Never>?
 
     var onStatusChange: ((QuotaItem?) -> Void)?
     var onLayoutChange: (() -> Void)?
@@ -597,19 +535,66 @@ final class QuotaViewModel: ObservableObject {
     private var isSystemSleeping = false
     private var needsFollowUpRefresh = false
     private var lastRefreshAttemptAt: Date = .distantPast
-    private let prefs = AppPreferences.shared
+    let prefs: AppPreferences
+    private let automaticallyRefresh: Bool
 
-    init() {
+    struct Environment {
+        var scheduleTimer: @MainActor (Timer) -> Void = { RunLoop.main.add($0, forMode: .common) }
+        var wakePause: () async throws -> Void = { try await Task.sleep(nanoseconds: 3_500_000_000) }
+        var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+        var findExecutable: (String) -> String? = ProviderConstants.findExecutable
+        var fetch: @Sendable (ProviderDescriptor, [String: String]) async -> FetchOutcome = { await PublicBalanceProviders.fetch(for: $0, credentials: $1) }
+        var ghToken: () async -> String? = { await PublicBalanceProviders.fetchGHCLIToken() }
+        var webLogin: @MainActor (WebLoginProvider, Bool, @escaping (DesktopConnectionState?) -> Void, @escaping (QuotaItem) -> Void) -> Void = { WebLoginController.shared.presentLogin(for: $0, switchAccount: $1, onState: $2, onSuccess: $3) }
+        var openGemini: () -> Void = {
+            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: GeminiDesktopQuota.bundleID).first { running.activate() }
+            else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: GeminiDesktopQuota.bundleID) { NSWorkspace.shared.open(url) }
+        }
+        var cancelWebLogin: @MainActor (String) -> Void = { WebLoginController.shared.cancelLogin(forProviderID: $0) }
+        var clientURL: (String) -> URL? = { id in
+            guard let desc = ProviderCatalog.byID[id], case .desktopKeychain(let bundles, let names) = desc.authStyle else { return nil }
+            return ProviderConstants.findInstalledAppURL(bundleIDs: bundles, appNames: names)
+        }
+        var openClient: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    }
+
+    init(prefs suppliedPreferences: AppPreferences? = nil, automaticallyRefresh: Bool = true,
+         desktopController: DesktopConnectionController? = nil, geminiController: GeminiSyncController? = nil,
+         claudeService: ClaudeCLIService = .shared, environment: Environment = Environment()) {
+        self.desktopConnectionController = desktopController ?? DesktopConnectionController()
+        self.geminiSyncController = geminiController ?? GeminiSyncController()
+        self.claudeService = claudeService
+        self.environment = environment
+        let prefs = suppliedPreferences ?? .shared
+        self.prefs = prefs
+        self.automaticallyRefresh = automaticallyRefresh
         if let cached = Self.loadDiskCache() {
-            self.items = Self.mergeCachedWithPlaceholders(cached: cached.items, prefs: prefs)
+            self.items = Self.mergeCachedWithPlaceholders(cached: cached.items, placeholders: Self.buildPlaceholders(prefs: prefs))
             self.lastUpdated = cached.updatedAt
         } else {
             self.items = Self.buildPlaceholders(prefs: prefs)
         }
+        self.items = self.items.map { item in
+            guard item.actionKind == "open_app", !canOpenProviderClient(item.id), let desc = ProviderCatalog.byID[item.id] else { return item }
+            return Self.makePlaceholder(for: desc, label: "未安装", subText: "请先安装并登录 \(desc.shortName) 客户端", actionKind: nil)
+        }
 
+        prefs.onCredentialChange = { [weak self] key in
+            guard let self else { return }
+            for desc in ProviderCatalog.all where [desc.primarySecretKey, desc.secondarySecretKey].contains(key) {
+                self.providerRevisions.advance(desc.id)
+                if let index = self.items.firstIndex(where: { $0.id == desc.id }) {
+                    self.items[index] = Self.makePlaceholder(for: desc, subText: "正在检查新配置", actionKind: Self.defaultActionKind(for: desc, outcome: nil))
+                }
+            }
+            Self.saveDiskCache(items: self.items, updatedAt: self.lastUpdated ?? Date())
+            self.onStatusChange?(self.mostUrgentItem)
+        }
         prefs.onChange = { [weak self] in
             guard let strongSelf = self else { return }
             Task { @MainActor in
+                if !strongSelf.prefs.isProviderEnabled("claude") { strongSelf.cancelClaudeConnection() }
+                guard strongSelf.automaticallyRefresh else { return }
                 strongSelf.restartRefreshTimer()
                 await strongSelf.refresh(force: true)
                 strongSelf.onLayoutChange?()
@@ -619,6 +604,7 @@ final class QuotaViewModel: ObservableObject {
             self?.reorderItemsInPlace()
         }
 
+        guard automaticallyRefresh else { return }
         setupSleepWakeLifecycle()
         restartRefreshTimer()
 
@@ -628,6 +614,11 @@ final class QuotaViewModel: ObservableObject {
     }
 
     func stop() {
+        copilotConnectionTask?.cancel()
+        geminiSyncTask?.cancel()
+        claudeConnectionTask?.cancel()
+        claudeBackgroundTask?.cancel()
+        retiringClaudeConnectionTask?.cancel()
         refreshTimer?.invalidate()
         refreshTimer = nil
         clockTimer?.invalidate()
@@ -653,8 +644,8 @@ final class QuotaViewModel: ObservableObject {
         onLayoutChange?()
     }
 
-    func openManageSettings(focusing providerID: String? = nil) {
-        settingsPage = "manage"
+    func openSettings(focusing providerID: String? = nil) {
+        settingsPage = "settings"
         focusedProviderID = providerID
         withAnimation(.easeInOut(duration: 0.16)) { isShowingSettings = true }
         onLayoutChange?()
@@ -669,7 +660,9 @@ final class QuotaViewModel: ObservableObject {
         onLayoutChange?()
     }
 
-    func applyInteractiveLoginResult(_ freshItem: QuotaItem) {
+    func applyInteractiveLoginResult(_ freshItem: QuotaItem, refreshOthers: Bool = true) {
+        guard prefs.isProviderEnabled(freshItem.id) else { return }
+        providerRevisions.advance(freshItem.id)
         if let idx = items.firstIndex(where: { $0.id == freshItem.id }) {
             items[idx] = freshItem
         } else {
@@ -681,45 +674,73 @@ final class QuotaViewModel: ObservableObject {
         Self.saveDiskCache(items: items, updatedAt: ts)
         onStatusChange?(mostUrgentItem)
         onLayoutChange?()
-        Task { await refresh(force: true) }
+        if refreshOthers { Task { await refresh(force: true) } }
     }
 
     func connectCopilotViaGHCLI() {
-        Task { @MainActor in
-            if let tok = await PublicBalanceProviders.fetchGHCLIToken(), !tok.isEmpty {
+        guard prefs.isProviderEnabled("copilot"), copilotConnectionTask == nil else { return }
+        guard prefs.credential(for: "copilotToken").isEmpty else {
+            openSettings(focusing: "copilot")
+            return
+        }
+        let version = membershipVersions["copilot", default: 0]
+        desktopConnectionStates["copilot"] = .checkingLocalLogin
+        copilotConnectionTask = Task { @MainActor in
+            defer {
+                if membershipVersions["copilot", default: 0] == version {
+                    copilotConnectionTask = nil
+                    if desktopConnectionStates["copilot"]?.isBusy == true { desktopConnectionStates["copilot"] = nil }
+                }
+            }
+            let tok = await environment.ghToken()
+            guard !Task.isCancelled, prefs.isProviderEnabled("copilot"), membershipVersions["copilot", default: 0] == version,
+                  prefs.credential(for: "copilotToken").isEmpty else { return }
+            if let tok, !tok.isEmpty {
+                desktopConnectionStates["copilot"] = nil
                 prefs.setCredential(tok, for: "copilotToken", immediate: true)
-                prefs.setProviderEnabled("copilot", true)
+                await refresh(force: true)
             } else {
-                openManageSettings(focusing: "copilot")
+                desktopConnectionStates["copilot"] = .failed("未找到本机 GitHub 登录，可直接填写 Token")
+                if let index = items.firstIndex(where: { $0.id == "copilot" }), let desc = ProviderCatalog.byID["copilot"] {
+                    items[index] = Self.makePlaceholder(for: desc, label: "未绑定", subText: "未找到本机 GitHub 登录，可直接填写 Token", actionKind: "configure_token")
+                }
+                openSettings(focusing: "copilot")
             }
         }
     }
 
     func performCardAction(_ item: QuotaItem) {
+        guard prefs.isProviderEnabled(item.id), connectionState(for: item.id)?.isBusy != true else { return }
+        if item.id == "gemini" { syncGemini(); return }
+        if item.id == "claude" { connectClaude(); return }
+        if item.isStale { Task { await refresh(force: true) }; return }
+        if !item.isPending, case .failed = desktopConnectionStates[item.id], ["qoder", "qwenwork"].contains(item.id) {
+            openProviderClient(item.id); return
+        }
+        if webLoginAttempts[item.id] != nil, let provider = ProviderCatalog.byID[item.id]?.webLoginProvider {
+            presentWebLogin(for: provider); return
+        }
         if let desc = ProviderCatalog.byID[item.id],
            let webProvider = desc.webLoginProvider,
-           item.actionKind?.hasPrefix("login_") == true
+           (item.actionKind?.hasPrefix("login_") == true || item.actionKind == "retry_login")
         {
-            WebLoginController.shared.presentLogin(for: webProvider) { [weak self] fresh in
-                self?.applyInteractiveLoginResult(fresh)
-            }
+            presentWebLogin(for: webProvider)
             return
         }
 
         switch item.actionKind {
+        case "check_quota":
+            return
+        case "setup_agy":
+            environment.openURL(AntigravityQuota.setupURL)
         case "connect_copilot":
             connectCopilotViaGHCLI()
         case "auth_desktop":
             authorizeDesktopKeychain(preferredID: item.id)
         case "open_app":
-            if let desc = ProviderCatalog.byID[item.id],
-               case .desktopKeychain(let bundleIDs, let appNames) = desc.authStyle,
-               let url = ProviderConstants.findInstalledAppURL(bundleIDs: bundleIDs, appNames: appNames)
-            {
-                NSWorkspace.shared.open(url)
-            }
-        case "open_settings":
-            openManageSettings(focusing: item.id)
+            openProviderClient(item.id)
+        case "open_settings", "configure_token":
+            openSettings(focusing: item.id)
         case "retry":
             Task { await refresh(force: true) }
         default:
@@ -727,26 +748,184 @@ final class QuotaViewModel: ObservableObject {
         }
     }
 
-    func authorizeDesktopKeychain(preferredID: String) {
-        guard !isPerformingModalAction else { return }
-        isPerformingModalAction = true
-        let savedIME = InputMethodGuard.currentActiveIMESourceID()
-        let originPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    private func setClaudePhase(_ state: DesktopConnectionState?, background: Bool, membership: UInt64? = nil) {
+        if let membership, membershipVersions["claude", default: 0] != membership { return }
+        if background { claudeRefreshState = state }
+        else { desktopConnectionStates["claude"] = state }
+    }
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            if preferredID == "qoder" {
-                _ = QoderAdapter.checkStatus(interactive: true)
-            } else if preferredID == "qwenwork" {
-                _ = QwenWorkAdapter.checkStatus(interactive: true)
+    func openExternalURL(_ url: URL) { environment.openURL(url) }
+
+    func openProviderClient(_ id: String) {
+        guard let url = environment.clientURL(id) else {
+            desktopConnectionStates[id] = .failed("未找到客户端，请先安装并登录")
+            return
+        }
+        if environment.openClient(url) { desktopConnectionStates[id] = nil }
+        else { desktopConnectionStates[id] = .failed("客户端启动失败，请检查安装后重试") }
+    }
+
+    func canOpenProviderClient(_ id: String) -> Bool { environment.clientURL(id) != nil }
+
+    func presentWebLogin(for provider: WebLoginProvider, switchAccount: Bool = false) {
+        let id = provider == .deepseek ? "dsh" : provider.rawValue
+        guard prefs.isProviderEnabled(id) else { return }
+        let version = membershipVersions[id, default: 0]
+        let attempt = UUID()
+        webLoginAttempts[id] = attempt
+        providerRevisions.advance(id)
+        desktopConnectionStates[id] = .webLogin
+        environment.webLogin(provider, switchAccount, { [weak self] state in
+            guard let self, self.prefs.isProviderEnabled(id), self.membershipVersions[id, default: 0] == version,
+                  self.webLoginAttempts[id] == attempt else { return }
+            self.desktopConnectionStates[id] = state
+            if let index = self.items.firstIndex(where: { $0.id == id }), self.items[index].isPending {
+                if case .failed(let reason) = state {
+                    self.items[index].subText = reason
+                    self.items[index].actionKind = "retry_login"
+                } else if state == nil, self.items[index].actionKind == "check_quota" {
+                    self.items[index].actionKind = "login_\(provider.rawValue)"
+                }
             }
-            guard let strongSelf = self else { return }
-            Task { @MainActor in
-                strongSelf.isPerformingModalAction = false
-                strongSelf.holdPanelUntil = Date().addingTimeInterval(3.5)
-                strongSelf.onEnsurePanelVisible?()
-                InputMethodGuard.restoreIMEAfterModal(savedIMESourceID: savedIME, expectedFrontmostPID: originPID)
-                await HoverDataFetcher.clearDesktopGate(preferredID)
-                await strongSelf.refresh(force: true)
+            if state == nil { self.webLoginAttempts[id] = nil }
+        }) { [weak self] fresh in
+            guard let self, self.prefs.isProviderEnabled(id),
+                  self.membershipVersions[id, default: 0] == version, self.webLoginAttempts[id] == attempt, fresh.id == id else { return }
+            self.webLoginAttempts[id] = nil
+            self.desktopConnectionStates[id] = nil
+            self.applyInteractiveLoginResult(fresh)
+        }
+    }
+
+    func cancelClaudeConnection() { claudeConnectionTask?.cancel() }
+
+    func connectClaude() {
+        guard prefs.isProviderEnabled("claude"), claudeConnectionTask == nil, claudeRefreshState == nil else { return }
+        guard environment.findExecutable("claude") != nil else {
+            desktopConnectionStates["claude"] = .failed("请先安装 Claude Code，安装并登录后再连接")
+            environment.openURL(ClaudeCLIService.setupURL)
+            return
+        }
+        providerRevisions.advance("claude")
+        let version = membershipVersions["claude", default: 0]
+        let previousBackground = claudeBackgroundTask
+        let previousConnection = retiringClaudeConnectionTask
+        desktopConnectionStates["claude"] = .checkingLogin
+        claudeConnectionTask = Task {
+            defer { if membershipVersions["claude", default: 0] == version { claudeConnectionTask = nil } }
+            _ = await previousBackground?.value
+            await previousConnection?.value
+            guard !Task.isCancelled, membershipVersions["claude", default: 0] == version else { return }
+            let outcome = await claudeService.fetch(interactive: true) { [weak self] state in
+                await self?.setClaudePhase(state, background: false, membership: version)
+            }
+            guard membershipVersions["claude", default: 0] == version else { return }
+            guard prefs.isProviderEnabled("claude") else {
+                desktopConnectionStates["claude"] = nil
+                return
+            }
+            providerRevisions.advance("claude")
+            switch outcome {
+            case .success(let fresh):
+                desktopConnectionStates["claude"] = nil
+                applyInteractiveLoginResult(fresh, refreshOthers: false)
+            case .needsKeychainAuth(let reason), .unconfigured(let reason), .authExpired(let reason), .transientFailure(let reason):
+                desktopConnectionStates["claude"] = .failed(reason)
+                if let i = items.firstIndex(where: { $0.id == "claude" }), items[i].isPending,
+                   let desc = ProviderCatalog.byID["claude"] {
+                    items[i] = Self.makePlaceholder(for: desc, subText: reason, actionKind: "retry")
+                }
+            }
+            holdPanelUntil = Date().addingTimeInterval(3.5)
+            onEnsurePanelVisible?()
+        }
+    }
+
+    func syncGemini() {
+        guard prefs.isProviderEnabled("gemini"), !readingGemini else { return }
+        let version = membershipVersions["gemini", default: 0]
+        readingGemini = true
+        providerRevisions.advance("gemini")
+        desktopConnectionStates["gemini"] = .restoringConnection
+        geminiSyncHint = "正在读取用量限额…"
+        geminiSyncTask = Task {
+            defer {
+                if membershipVersions["gemini", default: 0] == version { readingGemini = false; geminiSyncTask = nil }
+            }
+            do {
+                let item = try await geminiSyncController.sync { state in
+                    guard membershipVersions["gemini", default: 0] == version else { return }
+                    switch state {
+                    case .waitingForPermission:
+                        desktopConnectionStates["gemini"] = .accessibilityPermission
+                        geminiSyncHint = "等待辅助功能授权；已开启但无效时，请移除旧条目并重新添加本应用"
+                    case .reading:
+                        desktopConnectionStates["gemini"] = .restoringConnection
+                        geminiSyncHint = "正在读取用量限额…"
+                    case .waitingForUsagePage:
+                        desktopConnectionStates["gemini"] = .waitingForUsagePage
+                        geminiSyncHint = "请打开 Gemini 设置 → 用量限额，打开后自动同步"
+                        environment.openGemini()
+                    }
+                }
+                guard prefs.isProviderEnabled("gemini"), membershipVersions["gemini", default: 0] == version else { return }
+                geminiSyncHint = nil
+                desktopConnectionStates["gemini"] = nil
+                applyInteractiveLoginResult(item)
+            } catch is CancellationError {
+                if membershipVersions["gemini", default: 0] == version { geminiSyncHint = nil; desktopConnectionStates["gemini"] = nil }
+            } catch {
+                guard membershipVersions["gemini", default: 0] == version else { return }
+                geminiSyncHint = (error as? GeminiDesktopQuota.ReadError)?.rawValue ?? "同步失败，请重试"
+                desktopConnectionStates["gemini"] = .failed(geminiSyncHint ?? "同步失败，请重试")
+                if let index = items.firstIndex(where: { $0.id == "gemini" }), items[index].isPending {
+                    items[index].subText = geminiSyncHint
+                    items[index].actionKind = "retry"
+                }
+            }
+        }
+    }
+
+    func authorizeDesktopKeychain(preferredID: String) {
+        guard prefs.isProviderEnabled(preferredID), ["qoder", "qwenwork"].contains(preferredID), !isPerformingModalAction,
+              !["qoder", "qwenwork"].contains(where: { desktopConnectionStates[$0]?.isBusy == true }) else { return }
+        providerRevisions.advance(preferredID)
+        let version = membershipVersions[preferredID, default: 0]
+        desktopConnectionStates[preferredID] = .authorizing
+        isPerformingModalAction = true
+        onReleaseKeyFocus?()
+
+        Task {
+            defer {
+                if membershipVersions[preferredID, default: 0] == version {
+                    isPerformingModalAction = false
+                    if !prefs.isProviderEnabled(preferredID) { desktopConnectionStates[preferredID] = nil }
+                }
+            }
+            let outcome = await desktopConnectionController.connect(preferredID) { state in
+                guard membershipVersions[preferredID, default: 0] == version else { return }
+                desktopConnectionStates[preferredID] = state
+                if state == .loading {
+                    isPerformingModalAction = false
+                    holdPanelUntil = Date().addingTimeInterval(3.5)
+                    onEnsurePanelVisible?()
+                }
+            }
+            guard prefs.isProviderEnabled(preferredID), membershipVersions[preferredID, default: 0] == version,
+                  let desc = ProviderCatalog.byID[preferredID] else { return }
+            providerRevisions.advance(preferredID)
+            holdPanelUntil = Date().addingTimeInterval(3.5)
+            onEnsurePanelVisible?()
+            switch outcome {
+            case .success(let fresh):
+                desktopConnectionStates[preferredID] = nil
+                applyInteractiveLoginResult(fresh, refreshOthers: false)
+            case .needsKeychainAuth(let reason), .unconfigured(let reason), .authExpired(let reason), .transientFailure(let reason):
+                desktopConnectionStates[preferredID] = .failed(reason)
+                if let idx = items.firstIndex(where: { $0.id == preferredID }) {
+                    items[idx] = presentedItem(for: desc, outcome: outcome, previous: items[idx], credentials: prefs.credentials)
+                }
+                onStatusChange?(mostUrgentItem)
             }
         }
     }
@@ -756,11 +935,39 @@ final class QuotaViewModel: ObservableObject {
     }
 
     func removeItemFromPanel(_ id: String) {
+        membershipVersions[id, default: 0] &+= 1
+        providerRevisions.advance(id)
+        webLoginAttempts[id] = nil
+        environment.cancelWebLogin(id)
+        refreshingProviderIDs.remove(id)
+        if id == "copilot" { copilotConnectionTask?.cancel(); copilotConnectionTask = nil }
+        if id == "claude" {
+            retiringClaudeConnectionTask = claudeConnectionTask
+            cancelClaudeConnection()
+            claudeConnectionTask = nil
+            claudeBackgroundTask?.cancel()
+            claudeRefreshState = nil
+        }
+        if id == "gemini" { geminiSyncTask?.cancel(); geminiSyncTask = nil; readingGemini = false; geminiSyncHint = nil }
+        if desktopConnectionStates[id] == .authorizing { isPerformingModalAction = false }
+        desktopConnectionStates[id] = nil
         holdPanelUntil = Date().addingTimeInterval(1.8)
         withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.85)) {
             items.removeAll { $0.id == id }
         }
         prefs.setProviderEnabled(id, false)
+        onStatusChange?(mostUrgentItem)
+        onLayoutChange?()
+    }
+
+    func addItemToPanel(_ id: String) {
+        guard let desc = ProviderCatalog.byID[id] else { return }
+        if !prefs.isProviderEnabled(id) { membershipVersions[id, default: 0] &+= 1 }
+        prefs.setProviderEnabled(id, true)
+        if !items.contains(where: { $0.id == id }) {
+            items.append(Self.makePlaceholder(for: desc, subText: "等待读取额度", actionKind: Self.defaultActionKind(for: desc, outcome: nil)))
+            reorderItemsInPlace()
+        }
         onStatusChange?(mostUrgentItem)
         onLayoutChange?()
     }
@@ -789,7 +996,7 @@ final class QuotaViewModel: ObservableObject {
             }
         }
         t.tolerance = min(15, interval * 0.1)
-        RunLoop.main.add(t, forMode: .common)
+        environment.scheduleTimer(t)
         refreshTimer = t
     }
 
@@ -803,7 +1010,7 @@ final class QuotaViewModel: ObservableObject {
             Task { @MainActor in strongSelf.now = Date() }
         }
         t.tolerance = 3
-        RunLoop.main.add(t, forMode: .common)
+        environment.scheduleTimer(t)
         clockTimer = t
     }
 
@@ -827,7 +1034,7 @@ final class QuotaViewModel: ObservableObject {
             Task { @MainActor in
                 strongSelf.isSystemSleeping = false
                 strongSelf.now = Date()
-                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                try? await strongSelf.environment.wakePause()
                 await strongSelf.refresh(force: true)
             }
         }
@@ -842,7 +1049,8 @@ final class QuotaViewModel: ObservableObject {
     }
 
     func relativeUpdateText() -> String {
-        guard let lastUpdated else { return items.isEmpty ? "" : "同步中…" }
+        if isRefreshing { return "同步中…" }
+        guard let lastUpdated else { return items.isEmpty ? "" : "尚未同步" }
         let sec = max(0, Int(now.timeIntervalSince(lastUpdated)))
         if sec < 20 { return "刚刚更新" }
         if sec < 3600 { return "\(max(1, sec / 60))分钟前" }
@@ -861,6 +1069,14 @@ final class QuotaViewModel: ObservableObject {
     }
 
     static func defaultActionKind(for desc: ProviderDescriptor, outcome: FetchOutcome?) -> String? {
+        if case .claudeCLI = desc.authStyle { return "connect_claude" }
+        if outcome == nil {
+            switch desc.authStyle {
+            case .webLogin, .hybridDSH, .hybridCopilot, .desktopKeychain, .apiKey:
+                return "check_quota"
+            default: break
+            }
+        }
         if let outcome {
             switch outcome {
             case .success: return nil
@@ -870,6 +1086,11 @@ final class QuotaViewModel: ObservableObject {
             }
         }
         switch desc.authStyle {
+        case .geminiDesktop:
+            return "sync_gemini"
+        case .claudeCLI: return "connect_claude"
+        case .antigravityCLI:
+            return "setup_agy"
         case .webLogin(let p):
             return "login_\(p.rawValue)"
         case .hybridDSH:
@@ -883,6 +1104,18 @@ final class QuotaViewModel: ObservableObject {
         }
     }
 
+    private func acceptsCredentials(_ revisions: [String: Int], for desc: ProviderDescriptor) -> Bool {
+        [desc.primarySecretKey, desc.secondarySecretKey].compactMap { $0 }.allSatisfy {
+            prefs.credentialRevisions[$0, default: 0] == revisions[$0, default: 0]
+        }
+    }
+
+    private func saveRefreshCookie(_ key: String, value: String, for desc: ProviderDescriptor, revisions: [String: Int], credentials: [String: Int]) {
+        guard prefs.isProviderEnabled(desc.id), providerRevisions.accepts(revisions, for: desc.id),
+              acceptsCredentials(credentials, for: desc), [desc.primarySecretKey, desc.secondarySecretKey].contains(key) else { return }
+        prefs.updateRotatedCookieSilently(secretKey: key, newHeader: value)
+    }
+
     func refresh(force: Bool) async {
         if isRefreshing {
             if force { needsFollowUpRefresh = true }
@@ -892,65 +1125,94 @@ final class QuotaViewModel: ObservableObject {
         lastRefreshAttemptAt = Date()
 
         let previousCount = items.count
+        let refreshRevisions = providerRevisions.values
         let prevByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let orderedEnabled = prefs.normalizedProviderOrder.compactMap { id -> ProviderDescriptor? in
             guard prefs.isProviderEnabled(id) else { return nil }
             return ProviderCatalog.byID[id]
         }
         let credsSnapshot = prefs.credentials
+        let credentialRevisions = prefs.credentialRevisions
 
         var outcomesByID: [String: FetchOutcome] = [:]
         await withTaskGroup(of: (String, FetchOutcome).self) { group in
             for desc in orderedEnabled {
+                if webLoginAttempts[desc.id] != nil { continue }
+                if desktopConnectionStates[desc.id]?.isBusy == true { continue }
+                if desc.id == "gemini", prevByID["gemini"]?.geminiSyncedAt != nil { continue }
+                desktopConnectionStates[desc.id] = nil
+                if desc.id == "claude" {
+                    claudeRefreshState = .checkingLogin
+                    let service = claudeService
+                    let version = membershipVersions["claude", default: 0]
+                    let task = Task { [weak self] in
+                        await service.fetch { state in
+                            await self?.setClaudePhase(state, background: true, membership: version)
+                        }
+                    }
+                    claudeBackgroundTask = task
+                    group.addTask { [weak self] in
+                        let model = self
+                        let out = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+                        await model?.setClaudePhase(nil, background: true, membership: version)
+                        return (desc.id, out)
+                    }
+                    continue
+                }
+                let fetch = environment.fetch
+                refreshingProviderIDs.insert(desc.id)
+                let model = self
                 group.addTask {
-                    let out = await PublicBalanceProviders.fetch(for: desc, credentials: credsSnapshot)
+                    let out = await PublicBalanceProviders.$saveRotatedCookie.withValue({ key, value in
+                        await model.saveRefreshCookie(key, value: value, for: desc, revisions: refreshRevisions, credentials: credentialRevisions)
+                    }) { await fetch(desc, credsSnapshot) }
                     return (desc.id, out)
                 }
             }
             for await (id, outcome) in group {
                 outcomesByID[id] = outcome
+                refreshingProviderIDs.remove(id)
+                // Publish each completed query, keeping membership and account changes authoritative.
+                guard prefs.isProviderEnabled(id), providerRevisions.accepts(refreshRevisions, for: id),
+                      desktopConnectionStates[id]?.isBusy != true,
+                      let index = items.firstIndex(where: { $0.id == id }),
+                      let desc = ProviderCatalog.byID[id], acceptsCredentials(credentialRevisions, for: desc) else { continue }
+                items[index] = presentedItem(for: desc, outcome: outcome, previous: prevByID[id], credentials: credsSnapshot)
+                onStatusChange?(mostUrgentItem)
             }
         }
 
         var anyFreshSuccess = false
         var next: [QuotaItem] = []
 
-        for desc in orderedEnabled {
-            let outcome = outcomesByID[desc.id]
-            let act = Self.defaultActionKind(for: desc, outcome: outcome)
-            let displayName: String = {
-                if desc.id == "dsh" {
-                    let dsKey = (credsSnapshot["deepseek"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return dsKey.isEmpty ? "DSH" : "DeepSeek"
-                }
-                return desc.shortName
-            }()
-
-            guard let outcome else {
-                next.append(Self.makePlaceholder(for: desc, name: displayName, label: "周期", subText: nil, actionKind: act))
+        for desc in orderedEnabled where prefs.isProviderEnabled(desc.id) {
+            if !providerRevisions.accepts(refreshRevisions, for: desc.id)
+                || !acceptsCredentials(credentialRevisions, for: desc)
+                || webLoginAttempts[desc.id] != nil
+                || desktopConnectionStates[desc.id]?.isBusy == true {
+                if let current = items.first(where: { $0.id == desc.id }) { next.append(current) }
                 continue
             }
-
-            switch outcome {
-            case .success(let fresh):
-                anyFreshSuccess = true
-                next.append(fresh)
-            case .transientFailure(let reason):
-                if var prev = prevByID[desc.id], !prev.isPending {
-                    prev.isStale = true
-                    next.append(prev)
-                } else {
-                    next.append(Self.makePlaceholder(for: desc, name: displayName, label: "周期", subText: reason, actionKind: act))
-                }
-            case .needsKeychainAuth(let reason):
-                next.append(Self.makePlaceholder(for: desc, name: displayName, label: "待授权", subText: reason, actionKind: act))
-            case .authExpired(let reason):
-                next.append(Self.makePlaceholder(for: desc, name: displayName, label: "过期", subText: reason, actionKind: act))
-            case .unconfigured(let hint):
-                next.append(Self.makePlaceholder(for: desc, name: displayName, label: "未绑定", subText: hint, actionKind: act))
+            // A user can finish a manual sync while other providers are still refreshing.
+            if desc.id == "gemini", let manual = items.first(where: { $0.id == "gemini" && $0.geminiSyncedAt != nil }) {
+                next.append(manual)
+                continue
             }
+            guard let outcome = outcomesByID[desc.id] else {
+                if let current = items.first(where: { $0.id == desc.id }) { next.append(current) }
+                continue
+            }
+            if case .success = outcome {
+                desktopConnectionStates[desc.id] = nil
+                anyFreshSuccess = true
+            }
+            next.append(presentedItem(for: desc, outcome: outcome, previous: prevByID[desc.id], credentials: credsSnapshot))
         }
 
+        let requestedIDs = Set(orderedEnabled.map(\.id))
+        next.append(contentsOf: items.filter { !requestedIDs.contains($0.id) && prefs.isProviderEnabled($0.id) })
+        let rank = Dictionary(prefs.normalizedProviderOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
+        next.sort { rank[$0.id, default: .max] < rank[$1.id, default: .max] }
         self.items = next
         if anyFreshSuccess || next.isEmpty {
             let ts = Date()
@@ -970,6 +1232,39 @@ final class QuotaViewModel: ObservableObject {
         }
     }
 
+    private func presentedItem(for desc: ProviderDescriptor, outcome: FetchOutcome, previous: QuotaItem?, credentials: [String: String]) -> QuotaItem {
+        let result = Self.item(for: desc, outcome: outcome, previous: previous, credentials: credentials)
+        if result.actionKind == "open_app", !canOpenProviderClient(desc.id) {
+            return Self.makePlaceholder(for: desc, label: "未安装", subText: "请先安装并登录 \(desc.shortName) 客户端", actionKind: nil)
+        }
+        return result
+    }
+
+    private static func item(for desc: ProviderDescriptor, outcome: FetchOutcome, previous: QuotaItem?, credentials: [String: String]) -> QuotaItem {
+        var action = defaultActionKind(for: desc, outcome: outcome)
+        if case .authExpired = outcome {
+            if desc.id == "dsh", !(credentials["deepseek"] ?? "").isEmpty { action = "open_settings" }
+            if desc.id == "copilot", !(credentials["copilotToken"] ?? "").isEmpty { action = "configure_token" }
+        }
+        let name = desc.id == "dsh" ? ((credentials["deepseek"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "DSH" : "DeepSeek") : desc.shortName
+        switch outcome {
+        case .success(let fresh): return fresh
+        case .transientFailure(let reason):
+            if var previous, !previous.isPending {
+                previous.isStale = true
+                previous.subText = reason
+                return previous
+            }
+            return makePlaceholder(for: desc, name: name, label: "周期", subText: reason, actionKind: action)
+        case .needsKeychainAuth(let reason):
+            return makePlaceholder(for: desc, name: name, label: "待授权", subText: reason, actionKind: action)
+        case .authExpired(let reason):
+            return makePlaceholder(for: desc, name: name, label: "过期", subText: reason, actionKind: action)
+        case .unconfigured(let hint):
+            return makePlaceholder(for: desc, name: name, label: "未绑定", subText: hint, actionKind: action)
+        }
+    }
+
     private static func makePlaceholder(
         for desc: ProviderDescriptor,
         name: String? = nil,
@@ -981,7 +1276,7 @@ final class QuotaViewModel: ObservableObject {
             id: desc.id,
             name: name ?? desc.shortName,
             kind: desc.kind,
-            windowLabel: desc.kind == "balance" ? nil : (label ?? desc.defaultWindowLabel),
+            windowLabel: label ?? (desc.kind == "balance" ? nil : desc.defaultWindowLabel),
             remainingPercent: -1,
             remainingText: "--",
             subText: subText,
@@ -1000,8 +1295,7 @@ final class QuotaViewModel: ObservableObject {
     }
 
     private static func saveDiskCache(items: [QuotaItem], updatedAt: Date) {
-        let valid = items.filter { !$0.isPending }
-        guard !valid.isEmpty else { return }
+        let valid = items.filter { !$0.isPending || ($0.id == "gemini" && $0.geminiSyncedAt != nil) }
         let dir = AppPreferences.appConfigDir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
@@ -1012,10 +1306,20 @@ final class QuotaViewModel: ObservableObject {
         }
     }
 
-    private static func mergeCachedWithPlaceholders(cached: [QuotaItem], prefs: AppPreferences) -> [QuotaItem] {
+    static func mergeCachedWithPlaceholders(cached: [QuotaItem], placeholders: [QuotaItem]) -> [QuotaItem] {
         let byID = Dictionary(cached.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        return buildPlaceholders(prefs: prefs).map { placeholder in
-            byID[placeholder.id] ?? placeholder
+        return placeholders.map { placeholder in
+            guard let cached = byID[placeholder.id] else { return placeholder }
+            // Native Gemini snapshots cannot be revalidated by the automatic refresh.
+            // Keep their history, but require a successful read in this session before
+            // presenting a percentage as the current quota.
+            if cached.id == "gemini", cached.geminiSyncedAt != nil {
+                var pending = placeholder
+                pending.geminiSyncedAt = cached.geminiSyncedAt
+                pending.quotaDetails = cached.quotaDetails ?? cached.subText ?? cached.remainingText
+                return pending
+            }
+            return cached
         }
     }
 
@@ -1024,7 +1328,7 @@ final class QuotaViewModel: ObservableObject {
             guard prefs.isProviderEnabled(id), let desc = ProviderCatalog.byID[id] else { return nil }
             return makePlaceholder(
                 for: desc,
-                subText: "同步中…",
+                subText: desc.id == "gemini" ? "待同步 · 打开用量限额页" : "同步中…",
                 actionKind: defaultActionKind(for: desc, outcome: nil)
             )
         }

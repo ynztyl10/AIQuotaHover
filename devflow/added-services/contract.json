@@ -1,0 +1,8 @@
+{
+  "feature": "added-services-management",
+  "workflow": "/Users/yangling/work/go-claw-platform/devflow/README.md",
+  "inScope": ["Sources/AIQuotaHover/SettingsView.swift", "Sources/AIQuotaHover/QuotaPanelView.swift", "Sources/AIQuotaHover/Models.swift", "Sources/AIQuotaHover/WebLoginController.swift", "Tests/AIQuotaHoverTests", "devflow/added-services", "README.md", "docs/screenshots/05-added-services-management.png"],
+  "acceptance": ["管理页显示已添加，应用行没有启停开关", "移除立即生效并保留凭据", "重新添加不切换已保存账号", "添加立即显示占位卡", "旧网页登录和 gh 回调不能撤销移除", "连接状态独立呈现，loading 保留", "全量测试通过，变更可执行行覆盖率至少90%", "独立代码审查与原生界面渲染证据"],
+  "existingProjectCoverageRequirement": {"language": "Swift", "minimumLinePercent": 95, "includesUI": true, "actualLinePercent": 95.7851, "status": "passed on final candidate; measured separately from changed-line coverage"},
+  "commitPushAuthorized": false
+}

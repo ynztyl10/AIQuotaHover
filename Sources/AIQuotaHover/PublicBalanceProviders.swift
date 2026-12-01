@@ -1,3 +1,4 @@
+import QuotaAdapters
 import CryptoKit
 import Foundation
 
@@ -18,7 +19,11 @@ struct QuotaWindowCandidate {
 }
 
 enum PublicBalanceProviders {
-    static let session: URLSession = {
+    @TaskLocal static var saveRotatedCookie: @Sendable (String, String) async -> Void = { key, value in
+        await AppPreferences.shared.updateRotatedCookieSilently(secretKey: key, newHeader: value)
+    }
+    static var session: URLSession { QuotaEnvironment.session ?? liveSession }
+    private static let liveSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 22
         cfg.timeoutIntervalForResource = 28
@@ -34,17 +39,20 @@ enum PublicBalanceProviders {
         let secondary = desc.secondarySecretKey.map { credentials[$0] ?? "" } ?? ""
 
         switch desc.id {
+        case "antigravity":
+            return await AntigravityQuota.fetch()
         case "chatgpt":
             return await fetchChatGPT(webTokenFallback: primary)
         case "cursor":
             return await fetchCursor(cookieInput: primary)
         case "claude":
-            return await fetchClaude(cookieInput: primary, allowLocalOAuth: true)
+            return await ClaudeCLIService.shared.fetch()
         case "workbuddy":
             return await fetchWorkBuddy(authInput: primary)
         case "copilot":
             return await fetchCopilot(savedToken: primary)
         case "gemini":
+            guard !primary.isEmpty else { return .unconfigured("打开 Gemini 设置中的用量限额页") }
             return await fetchGemini(cookieInput: primary)
         case "qoder":
             return await HoverDataFetcher.fetchQoder()
@@ -133,9 +141,9 @@ enum PublicBalanceProviders {
             if case .transientFailure = webRes { return webRes }
         }
 
-        let codexHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
+        let codexHome = QuotaEnvironment.environment["CODEX_HOME"]
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+            ?? QuotaEnvironment.home.appendingPathComponent(".codex")
         let authURL = codexHome.appendingPathComponent("auth.json")
 
         guard FileManager.default.fileExists(atPath: authURL.path),
@@ -248,7 +256,7 @@ enum PublicBalanceProviders {
 
     static func fetchGemini(cookieInput: String) async -> FetchOutcome {
         let trimmed = cookieInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .unconfigured("点击登录 Google 账号") }
+        guard !trimmed.isEmpty else { return .unconfigured("在此登录 Gemini 网页账号") }
         guard let cookieHeader = AppPreferences.normalizedCookieHeader(from: trimmed) else {
             return .unconfigured("点击重新登录账号")
         }
@@ -319,7 +327,7 @@ enum PublicBalanceProviders {
                 return .unconfigured("该账号暂无 Gemini 订阅窗口")
             }
             if let rotated = mergeSetCookies(response: http, currentCookieHeader: cookieHeader) {
-                await AppPreferences.shared.updateRotatedCookieSilently(secretKey: "geminiCookie", newHeader: rotated)
+                await saveRotatedCookie("geminiCookie", rotated)
             }
             return .success(item)
         } catch {
@@ -329,42 +337,10 @@ enum PublicBalanceProviders {
 
     // MARK: - 3. Claude / Claude Code Quota
 
-    static func fetchClaude(cookieInput: String, allowLocalOAuth: Bool = true) async -> FetchOutcome {
+    static func fetchClaude(cookieInput: String) async -> FetchOutcome {
         let trimmed = cookieInput.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !trimmed.isEmpty {
-            let webRes = await fetchClaudeViaWebCookie(trimmed)
-            if !allowLocalOAuth { return webRes }
-            if case .success = webRes { return webRes }
-            if case .transientFailure = webRes { return webRes }
-        } else if !allowLocalOAuth {
-            return .unconfigured("点击登录 Claude 账号")
-        }
-
-        if allowLocalOAuth {
-            let localCredURL = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".claude/.credentials.json")
-            if let credData = try? Data(contentsOf: localCredURL),
-               let credObj = (try? JSONSerialization.jsonObject(with: credData)) as? [String: Any],
-               let oauth = credObj["claudeAiOauth"] as? [String: Any],
-               let accessToken = (oauth["accessToken"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !accessToken.isEmpty,
-               let oauthURL = URL(string: "https://api.anthropic.com/api/oauth/usage")
-            {
-                var req = makeBearerRequest(url: oauthURL, token: accessToken, timeout: 18)
-                req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-                req.setValue(ProviderConstants.claudeCodeUserAgent, forHTTPHeaderField: "User-Agent")
-                if let (uData, uResp) = try? await session.data(for: req),
-                   (uResp as? HTTPURLResponse)?.statusCode == 200,
-                   let root = (try? JSONSerialization.jsonObject(with: uData)) as? [String: Any],
-                   case .success(let item) = parseClaudeUsageRoot(root)
-                {
-                    return .success(item)
-                }
-            }
-        }
-
-        return trimmed.isEmpty ? .unconfigured("点击登录 Claude 账号") : .authExpired("Claude 登录已过期")
+        guard !trimmed.isEmpty else { return .unconfigured("请连接 Claude Code") }
+        return await fetchClaudeViaWebCookie(trimmed)
     }
 
     private static func fetchClaudeViaWebCookie(_ trimmed: String) async -> FetchOutcome {
@@ -402,7 +378,7 @@ enum PublicBalanceProviders {
             if case .success = outcome,
                let rotated = mergeSetCookies(response: uHTTP, currentCookieHeader: cookieHeader)
             {
-                await AppPreferences.shared.updateRotatedCookieSilently(secretKey: "claudeCookie", newHeader: rotated)
+                await saveRotatedCookie("claudeCookie", rotated)
             }
             return outcome
         } catch {
@@ -524,7 +500,7 @@ enum PublicBalanceProviders {
     // MARK: - 5. Tencent WorkBuddy / CodeBuddy
 
     static func fetchWorkBuddy(authInput: String) async -> FetchOutcome {
-        let envTok = ProcessInfo.processInfo.environment["CODEBUDDY_AUTH_TOKEN"]?
+        let envTok = QuotaEnvironment.environment["CODEBUDDY_AUTH_TOKEN"]?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmed = authInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeRaw = !trimmed.isEmpty ? trimmed : (envTok.isEmpty ? "" : "Bearer \(envTok)")
@@ -692,7 +668,7 @@ enum PublicBalanceProviders {
             else { continue }
 
             if let rotated = mergeSetCookies(response: http, currentCookieHeader: cookieHeader) {
-                await AppPreferences.shared.updateRotatedCookieSilently(secretKey: "cursorCookie", newHeader: rotated)
+                await saveRotatedCookie("cursorCookie", rotated)
             }
             let resetDate = HoverDataFetcher.parseDate(root["billingCycleEnd"])
             let tier = ((root["membershipType"] as? String) ?? "月").uppercased()
@@ -768,7 +744,7 @@ enum PublicBalanceProviders {
     // MARK: - 7. GitHub Copilot
 
     static func discoverLocalCopilotToken() -> String? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = QuotaEnvironment.home
         let jsonCandidates = [
             home.appendingPathComponent("Library/Application Support/github-copilot/hosts.json"),
             home.appendingPathComponent("Library/Application Support/github-copilot/apps.json"),

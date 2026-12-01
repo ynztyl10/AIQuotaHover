@@ -1,0 +1,8 @@
+Read-only closure review; do not edit or run tests. Limit to targeted reads. Review fixes to the six findings in devflow/card-lifecycle-review/codex-review-round1.md, and inspect their tests in CardLifecycleBoundaryTests.swift plus CardLifecycleAuditTests.swift. Sources are the new candidate, baseline/Sources the pre-task baseline. Full tests passed with 95.7088% all-source coverage before adding optional native UI rendering.
+1 Cookie rotation from interactive verification buffered per request, committed only on quota success in normal and clipboard paths.
+2 Explicit credential changes immediately invalidate display/cache and advance provider revision; silent same-account rotation does neither.
+3 Refresh preserves items whose provider had no outcome (e.g. skipped active login closed while another request was running).
+4 Missing GH login produces configure_token item and opens the editor.
+5 WK provisional/committed navigation failures publish failed state; canceled/old view callbacks ignored; didFinish restarts polling.
+6 Missing desktop client suppresses open action in card and settings; app URL injectable for deterministic tests; actual client launch failure produces a readable error.
+Confirm each finding closed or give remaining concrete blockers. Also check callback ordering of credential invalidation + successful web login, buffered rotated cookie commits, and no regression to same-account stale cache. Do not explore unrelated CLI/process/signing implementation. Prefer at most 10 reads and a concise final report.

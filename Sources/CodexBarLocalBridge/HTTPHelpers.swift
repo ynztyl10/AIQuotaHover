@@ -139,7 +139,8 @@ enum JSONUtil {
 }
 
 enum AsyncHTTP {
-    static let session: URLSession = {
+    static var session: URLSession { QuotaEnvironment.session ?? liveSession }
+    private static let liveSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 18
         cfg.timeoutIntervalForResource = 24

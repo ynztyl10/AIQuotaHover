@@ -1,0 +1,1 @@
+Closed by inspection. All four findings and the requested login and retry states are covered, including the repeated poll and clipboard regression and the relaunch regression for the last cached account. No remaining blockers found within scope. Test execution remains external.

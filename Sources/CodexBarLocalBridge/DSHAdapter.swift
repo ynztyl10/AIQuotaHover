@@ -6,11 +6,11 @@ public enum DSHAdapter {
     ]
 
     static var dshHome: URL {
-        if let custom = ProcessInfo.processInfo.environment["DSH_HOME"], !custom.isEmpty {
+        if let custom = QuotaEnvironment.environment["DSH_HOME"], !custom.isEmpty {
             return URL(fileURLWithPath: custom)
         }
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
+        let home = QuotaEnvironment.home
 
         let desktopSettingsCandidates = [
             home.appendingPathComponent("Library/Application Support/@deepseek-ai/dsh-desktop/desktop/settings.json"),
@@ -37,7 +37,7 @@ public enum DSHAdapter {
 
     public static var hasDesktopAppInstalled: Bool {
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
+        let home = QuotaEnvironment.home
         let paths = [
             "/Applications/DeepSeek Harness.app",
             "/Applications/DSH.app",
