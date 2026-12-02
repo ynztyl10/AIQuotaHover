@@ -1146,8 +1146,9 @@ final class QuotaViewModel: ObservableObject {
                     let service = claudeService
                     let version = membershipVersions["claude", default: 0]
                     let task = Task { [weak self] in
-                        await service.fetch { state in
-                            await self?.setClaudePhase(state, background: true, membership: version)
+                        let model = self
+                        return await service.fetch { state in
+                            await model?.setClaudePhase(state, background: true, membership: version)
                         }
                     }
                     claudeBackgroundTask = task

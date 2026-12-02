@@ -1,6 +1,6 @@
 APP_NAME := AIQuotaHover
 BUNDLE_ID := com.local.ai-quota-hover
-VERSION ?= 1.0.0
+VERSION ?= 1.1.0
 DIST_DIR := dist
 
 .PHONY: all build install package clean setup-signing test

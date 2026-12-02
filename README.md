@@ -1,9 +1,10 @@
 # AIQuotaHover — 纯原生单进程 macOS 悬停 AI 额度小组件栏
 
 <p>
+  <a href="https://github.com/ynztyl10/AIQuotaHover/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/Release-v1.1.0-2563EB?style=flat-square" alt="Release v1.1.0"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?style=flat-square&logo=apple" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10+">
-  <img src="https://img.shields.io/badge/Dependencies-Zero-2563EB?style=flat-square" alt="Zero Dependencies">
+  <img src="https://img.shields.io/badge/Dependencies-Zero-0EA5E9?style=flat-square" alt="Zero Dependencies">
   <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="MIT License">
 </p>
 
@@ -68,7 +69,7 @@
 ## 安装与构建
 
 ### 方式一：下载 Release 直接运行
-1. 从 [GitHub Releases](https://github.com/ynztyl10/AIQuotaHover/releases) 下载最新 `AIQuotaHover-v1.0.0-macOS.zip` 解压，将 `AIQuotaHover.app` 拖入 `/Applications`（或 `~/Applications`）。
+1. 从 [GitHub Releases (v1.1.0)](https://github.com/ynztyl10/AIQuotaHover/releases/tag/v1.1.0) 下载最新 `AIQuotaHover-v1.1.0-macOS.zip` 解压，将 `AIQuotaHover.app` 拖入 `/Applications`（或 `~/Applications`）。
 2. 首次打开未公证开源应用若遇 macOS Gatekeeper 提示，可执行一次：
    ```bash
    xattr -cr /Applications/AIQuotaHover.app
@@ -76,7 +77,7 @@
    ```
 
 ### 方式二：源码一键编译安装
-> 环境要求：macOS 14.0+，Xcode Command Line Tools（Swift 5.10+）
+> 环境要求：macOS 14.0+，Xcode / Command Line Tools（Swift 5.10+）
 
 ```bash
 git clone https://github.com/ynztyl10/AIQuotaHover.git
@@ -87,8 +88,8 @@ make install
 
 ### 打包 Release 分发包
 ```bash
-CODE_SIGN_IDENTITY="Developer ID Application: 你的签名身份" make package VERSION=1.0.0
-# 产物输出至 dist/AIQuotaHover-v1.0.0-macOS.zip
+CODE_SIGN_IDENTITY="Developer ID Application: 你的签名身份" make package VERSION=1.1.0
+# 产物输出至 dist/AIQuotaHover-v1.1.0-macOS.zip
 ```
 
 ---
@@ -110,28 +111,32 @@ CODE_SIGN_IDENTITY="Developer ID Application: 你的签名身份" make package V
 ## 目录结构
 
 ```text
-├── Package.swift                        # 应用无外部运行时依赖；测试使用 ViewInspector
+├── Package.swift                            # 应用无外部运行时依赖；测试使用 ViewInspector
 ├── Sources/
-│   ├── AIQuotaHover/                    # 悬浮状态栏主应用
-│   │   ├── HoverApp.swift               # 悬停状态机、SilentHostingView 与动态屏幕几何避让
-│   │   ├── ProviderCatalog.swift        # 服务注册表、协议常量与环境探测
-│   │   ├── QuotaPanelView.swift         # Bento 小组件网格、直接拖拽排序与垃圾桶移除交互
-│   │   ├── SettingsView.swift           # 添加目录、独立设置与单应用账号配置
-│   │   ├── WebLoginController.swift     # 会话强隔离的瞬态原生登录窗（空闲 0MB WebView 驻留）
-│   │   ├── Models.swift                 # 通用 Carbon IME 守卫、数据驱动并发刷新与本地快照缓存
-│   │   └── PublicBalanceProviders.swift # 原生 async/await 请求引擎、多窗口最紧约束与 Cookie 轮换
-│   └── CodexBarLocalBridge/             # 进程内 QuotaAdapters 静态库（Qoder / 千问Work / DSH）
-├── docs/screenshots/                    # README 高清界面完整截图
-├── install.sh                           # 源码一键编译安装脚本
-├── Makefile                             # 构建与 Release 打包指令
-└── .github/workflows/release.yml        # Git tag 触发自动构建发布 GitHub Release
+│   ├── AIQuotaHover/                        # 悬浮状态栏主应用
+│   │   ├── HoverApp.swift                   # 悬停状态机、SilentHostingView 与动态屏幕几何避让
+│   │   ├── ProviderCatalog.swift            # 服务注册表、协议常量与环境探测
+│   │   ├── QuotaPanelView.swift             # Bento 小组件网格、加载/异常恢复态与拖拽移除交互
+│   │   ├── SettingsView.swift               # 添加目录、独立设置与单卡片账号配置
+│   │   ├── WebLoginController.swift         # 会话强隔离的瞬态原生登录窗（空闲 0MB WebView 驻留）
+│   │   ├── DesktopConnectionController.swift# 桌面客户端授权生命周期与静默连接恢复
+│   │   ├── ClaudeCLI.swift                  # 官方 Claude Code CLI 登录与交互式 /usage 额度提取
+│   │   ├── AntigravityQuota.swift           # Google Antigravity (agy) 模型组配额读取
+│   │   ├── GeminiDesktopQuota.swift         # Gemini Mac 客户端用量限额解析
+│   │   ├── GeminiSyncController.swift       # Gemini 辅助功能同步控制器
+│   │   ├── Models.swift                     # 通用 Carbon IME 守卫、数据驱动并发刷新与本地快照缓存
+│   │   └── PublicBalanceProviders.swift     # 原生 async/await 请求引擎、多窗口最紧约束与 Cookie 轮换
+│   └── CodexBarLocalBridge/                 # 进程内 QuotaAdapters 静态库（Qoder / 千问Work / DSH）
+├── Tests/                                   # 单元、UI 交互与发布门禁测试套件（覆盖率 ≥95%）
+├── docs/screenshots/                        # README 高清界面完整截图
+├── setup-local-signing.sh / sign-app.sh     # 本地固定开发签名与正式发布签名校验
+├── package-app.sh / notarize-release.sh     # 应用包组装、Apple 公证与归档校验
+├── install.sh                               # 源码一键编译安装脚本
+├── Makefile                                 # 构建、测试与 Release 打包指令
+└── .github/workflows/                       # CI 覆盖率门禁与 GitHub Release 自动流水线
 ```
 
 ---
-
-## License
-
-MIT License. See [LICENSE](LICENSE).
 
 ### 测试与全项目覆盖率
 
@@ -184,3 +189,9 @@ make test
 保持 `com.local.ai-quota-hover` Bundle ID 和同一个开发者 Team，依赖 Apple 默认生成的 designated requirement 保持升级身份连续；不要为正式证书设置逐版本哈希绑定，也不要在更新脚本里重置 TCC 或重新签名下载的 App。公证票据用于验证发布者和 Gatekeeper，不替用户授予辅助功能或钥匙串权限。首次安装、从旧自签名版迁移到 Developer ID、授权撤销或系统策略变化仍可能需要确认，无法保证所有权限永不再弹窗。公开版用户正常覆盖到 `/Applications` 即可，不运行开发用的 `install.sh`。
 
 相关脚本：`package-app.sh` 组装固定 Bundle ID；`sign-app.sh` 区分本地/正式身份；`ci-release.sh` 管理 CI 临时钥匙串和通用构建；`notarize-release.sh` 完成公证及最终归档校验。没有配置上述 Apple 凭据时，正式发布会明确失败，不会生成冒充已公证的发布版。
+
+---
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
